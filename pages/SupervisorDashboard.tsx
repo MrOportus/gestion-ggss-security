@@ -62,6 +62,8 @@ import NovedadSeguimientoModal from '../components/novedades/NovedadSeguimientoM
 import { IniciarSeguimientoModal } from '../components/novedades/IniciarSeguimientoModal';
 import { esEsquemaNuevo, markSeguimientoAsRead as markNovedadSeguimientoAsRead } from '../lib/novedades/seguimientoService';
 import { DEFAULT_SITE_HORARIO, type Employee } from '../types';
+import IncludeDemoToggle from '../components/IncludeDemoToggle';
+import { buildDemoContext, isDemoEmployee, isDemoRecord, isDemoSite, isDemoText } from '../lib/demoFilter';
 
 const PAGE_SIZE = 10;
 
@@ -101,6 +103,12 @@ const SupervisorDashboard: React.FC = () => {
   const isSupervisor = currentUser?.role === 'supervisor';
   const isAdminOrJefe =
     currentUser?.role === 'admin' || currentUser?.role === 'jefe_operaciones';
+  const [includeDemo, setIncludeDemo] = useState<boolean>(false);
+
+  const demoContext = useMemo(
+    () => buildDemoContext(sites, employees),
+    [sites, employees],
+  );
 
   // Obtener registro completo del colaborador actual para conocer sus assignedSites actualizados
   const currentEmp = useMemo(() => {
@@ -125,10 +133,13 @@ const SupervisorDashboard: React.FC = () => {
   const visibleSites = useMemo(() => {
     return sites.filter((s) => {
       if (!s.active || s.name === 'Administración') return false;
-      if (isAdminOrJefe) return true;
+      if (isAdminOrJefe) {
+        if (!includeDemo && isDemoSite(s)) return false;
+        return true;
+      }
       return isSiteAllowedForSupervisor(s.id, assignedSitesList);
     });
-  }, [sites, isAdminOrJefe, assignedSitesList]);
+  }, [sites, isAdminOrJefe, includeDemo, assignedSitesList]);
 
   const siteNameLookup = useCallback(
     (siteId: string) => {
@@ -637,26 +648,51 @@ const SupervisorDashboard: React.FC = () => {
     return () => window.removeEventListener('aspro:abrir-alerta', tryOpenPending);
   }, [alertas]);
 
+  // Alertas base en vista administrativa (excluye usuario demo y Sucursal Condominio demo 1 por defecto)
+  const alertasVisibles = useMemo(() => {
+    if (!isAdminOrJefe || includeDemo) return alertas;
+    return alertas.filter(
+      (item) =>
+        !isDemoRecord(
+          {
+            siteId: item.siteId,
+            siteName: item.siteName,
+            personIds: [
+              item.trabajadorId,
+              item.gestionSupervisor?.supervisorUid,
+              item.gestionSupervisor?.ultimoSupervisorUid,
+            ],
+            personNames: [
+              item.trabajadorNombre,
+              item.gestionSupervisor?.supervisorNombre,
+              item.gestionSupervisor?.ultimoSupervisorNombre,
+            ],
+          },
+          demoContext,
+        ),
+    );
+  }, [alertas, isAdminOrJefe, includeDemo, demoContext]);
+
   // Supervisores disponibles para el filtro de Administración
   const supervisorsForFilter = useMemo(() => {
     const map = new Map<string, string>();
     employees
-      .filter((e) => e.role === 'supervisor')
+      .filter((e) => e.role === 'supervisor' && (includeDemo || !isDemoEmployee(e)))
       .forEach((e) => map.set(e.id, getEmployeeFullName(e)));
-    alertas.forEach((a) => {
+    alertasVisibles.forEach((a) => {
       if (a.gestionSupervisor?.supervisorUid) {
-        map.set(
-          a.gestionSupervisor.supervisorUid,
-          a.gestionSupervisor.supervisorNombre || 'Supervisor',
-        );
+        const supName = a.gestionSupervisor.supervisorNombre || 'Supervisor';
+        if (includeDemo || !isDemoText(supName)) {
+          map.set(a.gestionSupervisor.supervisorUid, supName);
+        }
       }
     });
     return Array.from(map.entries()).map(([id, name]) => ({ id, name }));
-  }, [employees, alertas]);
+  }, [employees, alertasVisibles, includeDemo]);
 
   // Filtrado combinado
   const filteredAlertas = useMemo(() => {
-    return alertas.filter((item) => {
+    return alertasVisibles.filter((item) => {
       // Seguridad adicional en cliente para supervisor
       if (isSupervisor && !isSiteAllowedForSupervisor(item.siteId, assignedSitesList)) {
         return false;
@@ -737,7 +773,7 @@ const SupervisorDashboard: React.FC = () => {
       return true;
     });
   }, [
-    alertas,
+    alertasVisibles,
     isSupervisor,
     assignedSitesList,
     siteFilter,
@@ -762,6 +798,7 @@ const SupervisorDashboard: React.FC = () => {
     startDateFilter,
     endDateFilter,
     searchQuery,
+    includeDemo,
   ]);
 
   const totalPages = Math.max(1, Math.ceil(filteredAlertas.length / PAGE_SIZE));
@@ -780,18 +817,18 @@ const SupervisorDashboard: React.FC = () => {
       (acc, c) => acc + c.absencesDetected.length,
       0,
     );
-    const sinGestion = alertas.filter(
+    const sinGestion = alertasVisibles.filter(
       (a) =>
         (!a.gestionSupervisor || a.gestionSupervisor.tipoRegistro === 'consulta_admin') &&
         a.estadoOriginal?.toLowerCase() !== 'resuelta',
     ).length;
-    const pendientesDecision = alertas.filter(
+    const pendientesDecision = alertasVisibles.filter(
       (a) =>
         a.gestionSupervisor &&
         a.gestionSupervisor.tipoRegistro !== 'consulta_admin' &&
         a.gestionSupervisor.fueSolucionado === 'pendiente',
     ).length;
-    const escaladasJefatura = alertas.filter(
+    const escaladasJefatura = alertasVisibles.filter(
       (a) => a.gestionSupervisor?.requiereIntervencionJefatura,
     ).length;
 
@@ -802,7 +839,7 @@ const SupervisorDashboard: React.FC = () => {
       pendientesDecision,
       escaladasJefatura,
     };
-  }, [siteOperationalCards, alertas]);
+  }, [siteOperationalCards, alertasVisibles]);
 
   // Resumen compacto para cuando el Área A de Turnos en Vivo esté colapsada
   const turnosSummary = useMemo(() => {
@@ -1468,37 +1505,53 @@ const SupervisorDashboard: React.FC = () => {
           )}
         </div>
 
-        {/* Rango de fechas adicional para Admin */}
+        {/* Rango de fechas adicional y check Incluir demo para Admin */}
         {isAdminOrJefe && (
-          <div className="px-4 sm:px-6 py-2.5 bg-slate-50/60 border-b border-slate-200/70 flex flex-wrap items-center gap-3 text-xs">
-            <span className="font-black text-slate-500 uppercase text-[10px]">
-              Rango de fecha incidente:
-            </span>
-            <input
-              type="date"
-              value={startDateFilter}
-              onChange={(e) => setStartDateFilter(e.target.value)}
-              className="px-2.5 py-1 rounded-lg border border-slate-200 bg-white text-xs font-bold text-slate-700"
+          <div className="px-4 sm:px-6 py-2.5 bg-slate-50/60 border-b border-slate-200/70 flex flex-wrap items-center justify-between gap-3 text-xs">
+            <div className="flex flex-wrap items-center gap-3">
+              <span className="font-black text-slate-500 uppercase text-[10px]">
+                Rango de fecha incidente:
+              </span>
+              <input
+                type="date"
+                value={startDateFilter}
+                onChange={(e) => setStartDateFilter(e.target.value)}
+                className="px-2.5 py-1 rounded-lg border border-slate-200 bg-white text-xs font-bold text-slate-700"
+              />
+              <span className="text-slate-400">a</span>
+              <input
+                type="date"
+                value={endDateFilter}
+                onChange={(e) => setEndDateFilter(e.target.value)}
+                className="px-2.5 py-1 rounded-lg border border-slate-200 bg-white text-xs font-bold text-slate-700"
+              />
+              {(startDateFilter || endDateFilter) && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setStartDateFilter('');
+                    setEndDateFilter('');
+                  }}
+                  className="text-[11px] font-black text-blue-600 hover:underline"
+                >
+                  Limpiar fechas
+                </button>
+              )}
+            </div>
+            <IncludeDemoToggle
+              checked={includeDemo}
+              onChange={(checked) => {
+                setIncludeDemo(checked);
+                if (!checked) {
+                  if (siteFilter !== 'all' && demoContext.demoSiteIds.has(normalizeSiteId(siteFilter))) {
+                    setSiteFilter('all');
+                  }
+                  if (supervisorFilter !== 'all' && demoContext.demoEmployeeIds.has(String(supervisorFilter))) {
+                    setSupervisorFilter('all');
+                  }
+                }
+              }}
             />
-            <span className="text-slate-400">a</span>
-            <input
-              type="date"
-              value={endDateFilter}
-              onChange={(e) => setEndDateFilter(e.target.value)}
-              className="px-2.5 py-1 rounded-lg border border-slate-200 bg-white text-xs font-bold text-slate-700"
-            />
-            {(startDateFilter || endDateFilter) && (
-              <button
-                type="button"
-                onClick={() => {
-                  setStartDateFilter('');
-                  setEndDateFilter('');
-                }}
-                className="text-[11px] font-black text-blue-600 hover:underline"
-              >
-                Limpiar fechas
-              </button>
-            )}
           </div>
         )}
 

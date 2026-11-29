@@ -22,6 +22,8 @@ import {
     ChevronRight
 } from 'lucide-react';
 import RouteMapModal from '../components/RouteMapModal';
+import IncludeDemoToggle from '../components/IncludeDemoToggle';
+import { buildDemoContext, isDemoRecord, isDemoSite } from '../lib/demoFilter';
 
 const getLocalDateStr = (d: Date = new Date()) => {
     return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
@@ -56,8 +58,14 @@ const RoundsAdminPage: React.FC = () => {
     const [endDateFilter, setEndDateFilter] = useState(() => getLocalDateStr());
     const [selectedSiteId, setSelectedSiteId] = useState<string | 'all'>('all');
     const [selectedRound, setSelectedRound] = useState<any | null>(null);
+    const [includeDemo, setIncludeDemo] = useState(false);
 
     const isSupervisor = currentUser?.role === 'supervisor';
+
+    const demoContext = React.useMemo(
+        () => buildDemoContext(sites, employees),
+        [sites, employees]
+    );
 
     // Sucursales asignadas al supervisor (si aplica)
     const supervisorAssignedSiteIds = React.useMemo(() => {
@@ -74,9 +82,10 @@ const RoundsAdminPage: React.FC = () => {
             if (isSupervisor) {
                 return supervisorAssignedSiteIds?.has(String(s.id)) ?? false;
             }
+            if (!includeDemo && isDemoSite(s)) return false;
             return true;
         });
-    }, [sites, isSupervisor, supervisorAssignedSiteIds]);
+    }, [sites, isSupervisor, supervisorAssignedSiteIds, includeDemo]);
 
     // Pagination state
     const [currentPage, setCurrentPage] = useState(1);
@@ -88,7 +97,7 @@ const RoundsAdminPage: React.FC = () => {
 
     React.useEffect(() => {
         setCurrentPage(1);
-    }, [searchTerm, notesSearch, resultFilter, startDateFilter, endDateFilter, selectedSiteId, itemsPerPage]);
+    }, [searchTerm, notesSearch, resultFilter, startDateFilter, endDateFilter, selectedSiteId, itemsPerPage, includeDemo]);
 
     // Test mode state
     const [showTestModal, setShowTestModal] = useState(false);
@@ -180,6 +189,19 @@ const RoundsAdminPage: React.FC = () => {
             if (!supervisorAssignedSiteIds || !supervisorAssignedSiteIds.has(String(round.siteId))) {
                 return false;
             }
+        } else if (
+            !includeDemo &&
+            isDemoRecord(
+                {
+                    siteId: round.siteId,
+                    siteName: round.siteName,
+                    personIds: [round.workerId],
+                    personNames: [round.workerName],
+                },
+                demoContext
+            )
+        ) {
+            return false;
         }
 
         const matchesSearch =
@@ -223,12 +245,24 @@ const RoundsAdminPage: React.FC = () => {
                                 </span>
                             )}
                             {currentUser?.role === 'admin' && (
-                                <button
-                                    onClick={() => setShowTestModal(true)}
-                                    className="px-3 py-1 bg-amber-50 hover:bg-amber-100 text-amber-700 text-[10px] font-black uppercase tracking-widest rounded-full transition-all border border-amber-200"
-                                >
-                                    Uso exclusivo para pruebas
-                                </button>
+                                <div className="flex flex-col items-start gap-1.5">
+                                    <button
+                                        onClick={() => setShowTestModal(true)}
+                                        className="px-3 py-1 bg-amber-50 hover:bg-amber-100 text-amber-700 text-[10px] font-black uppercase tracking-widest rounded-full transition-all border border-amber-200"
+                                    >
+                                        Uso exclusivo para pruebas
+                                    </button>
+                                    <IncludeDemoToggle
+                                        checked={includeDemo}
+                                        onChange={(checked) => {
+                                            setIncludeDemo(checked);
+                                            if (!checked && selectedSiteId !== 'all' && demoContext.demoSiteIds.has(selectedSiteId)) {
+                                                setSelectedSiteId('all');
+                                            }
+                                        }}
+                                        className="px-1"
+                                    />
+                                </div>
                             )}
                         </div>
                         <p className="text-[10px] md:text-sm text-slate-500 font-bold uppercase tracking-widest mt-1 opacity-70">

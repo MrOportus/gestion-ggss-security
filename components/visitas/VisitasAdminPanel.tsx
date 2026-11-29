@@ -37,6 +37,8 @@ import { doc, updateDoc } from 'firebase/firestore';
 import { db } from '../../lib/firebase';
 import { ResultadoBadge, formatearFecha, formatearHora } from './visitasUi';
 import VisitaDetalleModal from './VisitaDetalleModal';
+import IncludeDemoToggle from '../IncludeDemoToggle';
+import { buildDemoContext, isDemoEmployee, isDemoRecord, isDemoSite, isDemoText } from '../../lib/demoFilter';
 
 const selectClass =
   'w-full rounded-xl border-2 border-slate-300 focus:border-blue-600 focus:outline-none bg-white px-3 py-2 text-sm font-semibold text-slate-900 transition-colors';
@@ -80,10 +82,33 @@ const VisitasAdminPanel: React.FC = () => {
   const [totalHistorico, setTotalHistorico] = useState<number | null>(null);
   // Inicialmente siempre en los últimos 30 días
   const [filtros, setFiltros] = useState<FiltrosVisitas>(() => filtrosInicialesVisitas());
+  const [includeDemo, setIncludeDemo] = useState(false);
   // Cargar desde ventana amplia inicial (2024-01-01) para tener el historial completo disponible
   const [desdeCargado, setDesdeCargado] = useState<string>('2024-01-01');
   const [detalle, setDetalle] = useState<{ visita: VisitaSupervisorDoc; openSeguimiento: boolean } | null>(null);
   const unsubscribeRef = useRef<(() => void) | null>(null);
+
+  const demoContext = useMemo(
+    () => buildDemoContext(sites, employees),
+    [sites, employees]
+  );
+
+  // Visitas base filtrando usuario demo y Sucursal Condominio demo 1 por defecto
+  const visitasBase = useMemo(() => {
+    if (includeDemo) return visitas;
+    return visitas.filter(
+      (v) =>
+        !isDemoRecord(
+          {
+            siteId: v.sucursalId,
+            siteName: v.sucursalNombre,
+            personIds: [v.supervisorUid],
+            personNames: [v.supervisorNombre, v.guardiasDeTurno],
+          },
+          demoContext
+        )
+    );
+  }, [visitas, includeDemo, demoContext]);
 
   const cargar = useCallback(async (desde: string) => {
     setCargando(true);
@@ -127,24 +152,27 @@ const VisitasAdminPanel: React.FC = () => {
   const supervisores = useMemo(() => {
     const mapa = new Map<string, string>();
     employees
-      .filter(e => e.role === 'supervisor')
+      .filter(e => e.role === 'supervisor' && (includeDemo || !isDemoEmployee(e)))
       .forEach(e => mapa.set(e.id, `${e.firstName} ${e.lastNamePaterno}`.trim()));
-    visitas.forEach(v => {
-      if (v.supervisorUid && !mapa.has(v.supervisorUid)) {
+    visitasBase.forEach(v => {
+      if (v.supervisorUid && !mapa.has(v.supervisorUid) && (includeDemo || !isDemoText(v.supervisorNombre))) {
         mapa.set(v.supervisorUid, v.supervisorNombre);
       }
     });
     return [...mapa.entries()].sort((a, b) => a[1].localeCompare(b[1], 'es'));
-  }, [employees, visitas]);
+  }, [employees, visitasBase, includeDemo]);
 
   const sucursales = useMemo(
-    () => [...sites].sort((a, b) => a.name.localeCompare(b.name, 'es')),
-    [sites]
+    () =>
+      [...sites]
+        .filter(s => includeDemo || !isDemoSite(s))
+        .sort((a, b) => a.name.localeCompare(b.name, 'es')),
+    [sites, includeDemo]
   );
 
   // Lista filtrada en tiempo real
   const lista = useMemo(() => {
-    const filtradas = filtrarVisitas(visitas, filtros);
+    const filtradas = filtrarVisitas(visitasBase, filtros);
     return filtradas.sort((a, b) => {
       // 1. Pinned first
       if (a.fijadaPorAdmin && !b.fijadaPorAdmin) return -1;
@@ -160,10 +188,10 @@ const VisitasAdminPanel: React.FC = () => {
       
       return tsB - tsA;
     });
-  }, [visitas, filtros]);
+  }, [visitasBase, filtros]);
 
   // Estadísticas generales vs Estadísticas de la selección filtrada (100% reactivas)
-  const statsGenerales = useMemo(() => calcularEstadisticas(visitas), [visitas]);
+  const statsGenerales = useMemo(() => calcularEstadisticas(visitasBase), [visitasBase]);
   const statsFiltradas = useMemo(() => calcularEstadisticas(lista), [lista]);
 
   const hayFiltros = useMemo(() => {
@@ -316,10 +344,25 @@ const VisitasAdminPanel: React.FC = () => {
             </h2>
             {hayFiltros && (
               <span className="text-xs font-black px-2 py-0.5 rounded-full bg-blue-100 text-blue-700">
-                {lista.length} de {visitas.length}
+                {lista.length} de {visitasBase.length}
               </span>
             )}
           </div>
+          <div className="flex flex-wrap items-center gap-3">
+            <IncludeDemoToggle
+              checked={includeDemo}
+              onChange={(checked) => {
+                setIncludeDemo(checked);
+                if (!checked) {
+                  if (filtros.sucursalId && demoContext.demoSiteIds.has(String(filtros.sucursalId))) {
+                    set('sucursalId', '');
+                  }
+                  if (filtros.supervisorUid && demoContext.demoEmployeeIds.has(String(filtros.supervisorUid))) {
+                    set('supervisorUid', '');
+                  }
+                }
+              }}
+            />
           {hayFiltros && (
             <div className="flex items-center gap-2">
               <button
@@ -341,6 +384,7 @@ const VisitasAdminPanel: React.FC = () => {
               </button>
             </div>
           )}
+          </div>
         </div>
 
         {/* Input de búsqueda rápida general */}
@@ -376,7 +420,7 @@ const VisitasAdminPanel: React.FC = () => {
                 : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
             }`}
           >
-            Todos ({visitas.length})
+            Todos ({visitasBase.length})
           </button>
           <button
             type="button"
@@ -525,7 +569,7 @@ const VisitasAdminPanel: React.FC = () => {
       <section aria-label="Listado de visitas" className="space-y-3">
         <div className="flex items-center justify-between text-sm font-bold text-slate-500">
           <p>
-            {cargando ? 'Cargando reportes…' : `Mostrando ${lista.length} visita${lista.length === 1 ? '' : 's'}${hayFiltros ? ` (de ${visitas.length} totales)` : ''}`}
+            {cargando ? 'Cargando reportes…' : `Mostrando ${lista.length} visita${lista.length === 1 ? '' : 's'}${hayFiltros ? ` (de ${visitasBase.length} totales)` : ''}`}
           </p>
         </div>
 

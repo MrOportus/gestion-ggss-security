@@ -7,6 +7,8 @@ import NovedadSeguimientoModal from './NovedadSeguimientoModal';
 import { useAppStore } from '../../store/useAppStore';
 import { Search, MapPin, AlertCircle, Clock, CheckCircle2, MessageCircle, FileText, ChevronRight, RefreshCw } from 'lucide-react';
 import { normalizeText } from '../../lib/textUtils';
+import IncludeDemoToggle from '../IncludeDemoToggle';
+import { buildDemoContext, isDemoRecord, isDemoSite } from '../../lib/demoFilter';
 
 const PRIORIDAD_BADGE: Record<string, { label: string; color: string; bg: string }> = {
   informativa: { label: 'Informativa', color: 'text-blue-700', bg: 'bg-blue-50' },
@@ -33,7 +35,15 @@ const CATEGORIA_META: Record<string, { icon: string; label: string; badgeClass: 
 const getCategoriaMeta = (categoria?: string) =>
   (categoria && CATEGORIA_META[categoria]) || CATEGORIA_META.otro;
 
-export const AdminNovedadesSeguimiento: React.FC = () => {
+interface AdminNovedadesSeguimientoProps {
+  includeDemo?: boolean;
+  onChangeIncludeDemo?: (checked: boolean) => void;
+}
+
+export const AdminNovedadesSeguimiento: React.FC<AdminNovedadesSeguimientoProps> = ({
+  includeDemo: externalIncludeDemo,
+  onChangeIncludeDemo,
+}) => {
   const { sites, currentUser, employees } = useAppStore();
   const [pendientes, setPendientes] = useState<RegistroNovedad[]>([]);
   const [loading, setLoading] = useState(true);
@@ -44,6 +54,18 @@ export const AdminNovedadesSeguimiento: React.FC = () => {
   const [prioridadFilter, setPrioridadFilter] = useState('all');
   const [estadoFilter, setEstadoFilter] = useState('activos');
   const [searchText, setSearchText] = useState('');
+  const [localIncludeDemo, setLocalIncludeDemo] = useState(false);
+
+  const includeDemo = externalIncludeDemo !== undefined ? externalIncludeDemo : localIncludeDemo;
+  const setIncludeDemo = (checked: boolean) => {
+    if (onChangeIncludeDemo) onChangeIncludeDemo(checked);
+    else setLocalIncludeDemo(checked);
+  };
+
+  const demoContext = useMemo(
+    () => buildDemoContext(sites, employees),
+    [sites, employees]
+  );
 
   // Modal de seguimiento
   const [novedadAbierta, setNovedadAbierta] = useState<RegistroNovedad | null>(null);
@@ -69,9 +91,10 @@ export const AdminNovedadesSeguimiento: React.FC = () => {
       if (isSupervisor) {
         return supervisorAssignedSiteIds?.has(String(s.id)) ?? false;
       }
+      if (!includeDemo && isDemoSite(s)) return false;
       return true;
     });
-  }, [sites, isSupervisor, supervisorAssignedSiteIds]);
+  }, [sites, isSupervisor, supervisorAssignedSiteIds, includeDemo]);
 
   const adminUser = useMemo(() => ({
     uid: currentUser?.uid || '',
@@ -130,6 +153,19 @@ export const AdminNovedadesSeguimiento: React.FC = () => {
         if (!supervisorAssignedSiteIds || !supervisorAssignedSiteIds.has(itemSiteId)) {
           return false;
         }
+      } else if (
+        !includeDemo &&
+        isDemoRecord(
+          {
+            siteId: itemSiteId,
+            siteName: item.sucursalNombre,
+            personIds: [item.autorUid, item.colaboradorId],
+            personNames: [item.autorNombre],
+          },
+          demoContext
+        )
+      ) {
+        return false;
       }
       const matchSite = siteFilter === 'all' || itemSiteId === siteFilter;
       const matchPrioridad = prioridadFilter === 'all' || item.prioridad === prioridadFilter;
@@ -149,7 +185,7 @@ export const AdminNovedadesSeguimiento: React.FC = () => {
 
       return matchSite && matchPrioridad && matchEstado && matchSearch;
     });
-  }, [pendientes, siteFilter, prioridadFilter, estadoFilter, searchText, isSupervisor, supervisorAssignedSiteIds]);
+  }, [pendientes, siteFilter, prioridadFilter, estadoFilter, searchText, isSupervisor, supervisorAssignedSiteIds, includeDemo, demoContext]);
 
   const handleCerrarModal = () => {
     setNovedadAbierta(null);
@@ -188,6 +224,19 @@ export const AdminNovedadesSeguimiento: React.FC = () => {
                 <option key={s.id} value={String(s.id)}>{s.name}</option>
               ))}
             </select>
+            {!isSupervisor && (
+              <div className="mt-1.5 px-1">
+                <IncludeDemoToggle
+                  checked={includeDemo}
+                  onChange={(checked) => {
+                    setIncludeDemo(checked);
+                    if (!checked && siteFilter !== 'all' && demoContext.demoSiteIds.has(siteFilter)) {
+                      setSiteFilter('all');
+                    }
+                  }}
+                />
+              </div>
+            )}
           </div>
           
           <div className="w-full sm:w-32">

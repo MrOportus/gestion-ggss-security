@@ -11,6 +11,8 @@ import { AdminNovedadesSeguimiento } from '../components/novedades/AdminNovedade
 import { IniciarSeguimientoModal } from '../components/novedades/IniciarSeguimientoModal';
 import NovedadSeguimientoModal from '../components/novedades/NovedadSeguimientoModal';
 import { esEsquemaNuevo } from '../lib/novedades/seguimientoService';
+import IncludeDemoToggle from '../components/IncludeDemoToggle';
+import { buildDemoContext, isDemoRecord, isDemoSite } from '../lib/demoFilter';
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
 const fmtTime = (iso: string) =>
@@ -101,9 +103,15 @@ const AdminLibroNovedadesPage: React.FC = () => {
     const [siteFilter, setSiteFilter] = useState('all');          // 'all' o siteId (string)
     const [siteInputValue, setSiteInputValue] = useState('');     // texto visible en el input
     const [showSiteList, setShowSiteList] = useState(false);
-    // Por defecto Falabella está excluida; el check la habilita
+    // Por defecto Falabella y Demo están excluidas en vista admin; los checks las habilitan
     const [includeFalabella, setIncludeFalabella] = useState(false);
+    const [includeDemo, setIncludeDemo] = useState(false);
     const siteSearchRef = useRef<HTMLDivElement>(null);
+
+    const demoContext = useMemo(
+        () => buildDemoContext(sites, employees),
+        [sites, employees]
+    );
 
     // Cerrar dropdown al hacer clic/toque fuera
     useEffect(() => {
@@ -138,10 +146,11 @@ const AdminLibroNovedadesPage: React.FC = () => {
             if (isSupervisor) {
                 return supervisorAssignedSiteIds?.has(String(s.id)) ?? false;
             }
+            if (!includeDemo && isDemoSite(s)) return false;
             const isFalabella = isFalabellaSite(s);
             return includeFalabella ? true : !isFalabella;
         });
-    }, [sites, includeFalabella, isSupervisor, supervisorAssignedSiteIds]);
+    }, [sites, includeFalabella, includeDemo, isSupervisor, supervisorAssignedSiteIds]);
 
     // Sucursales mostradas en el dropdown (búsqueda por texto)
     const siteDropdownOptions = useMemo(() => {
@@ -154,7 +163,7 @@ const AdminLibroNovedadesPage: React.FC = () => {
 
     useEffect(() => {
         setPage(1);
-    }, [startDate, endDate, tipoFilter, siteFilter, prioridadFilter, searchText]);
+    }, [startDate, endDate, tipoFilter, siteFilter, prioridadFilter, searchText, includeFalabella, includeDemo]);
 
     // Listener en tiempo real — sin filtro where para evitar índice compuesto
     useEffect(() => {
@@ -188,6 +197,7 @@ const AdminLibroNovedadesPage: React.FC = () => {
             tipo: 'ronda',
             descripcion: r.notes || 'Ronda completada sin observaciones.',
             guardName: r.workerName,
+            workerId: r.workerId,
             timestamp: r.startTime,
             resultado: r.result,
             estado: r.endTime ? 'resuelto' : 'activo',
@@ -201,6 +211,8 @@ const AdminLibroNovedadesPage: React.FC = () => {
             tipo: n.tipoRegistro || n.tipo,
             descripcion: n.descripcion,
             guardName: n.autorNombre || n.guardName,
+            autorUid: n.autorUid,
+            colaboradorId: n.colaboradorId,
             timestamp: n.fechaHoraDispositivo || n.timestamp || n.createdAt || '',
             resultado: n.estado || n.resultado,
             prioridad: n.prioridad,
@@ -230,6 +242,21 @@ const AdminLibroNovedadesPage: React.FC = () => {
             // Excluir Falabella del contenido si el check no está activo (solo admin)
             const isFalabellaItem = falabellaSiteIds.has(item.siteId);
             if (!includeFalabella && isFalabellaItem) return false;
+            // Excluir reportes del usuario demo y Sucursal Condominio demo 1 por defecto
+            if (
+                !includeDemo &&
+                isDemoRecord(
+                    {
+                        siteId: item.siteId,
+                        siteName: item.sucursalName,
+                        personIds: [item.workerId, item.autorUid, item.colaboradorId],
+                        personNames: [item.guardName],
+                    },
+                    demoContext
+                )
+            ) {
+                return false;
+            }
         }
         const dateStr = (item.timestamp || '').substring(0, 10);
         const matchDate = (!startDate || dateStr >= startDate) && (!endDate || dateStr <= endDate);
@@ -465,9 +492,9 @@ const AdminLibroNovedadesPage: React.FC = () => {
                             )}
                         </div>
 
-                        {/* Checkbox Falabella (solo admin) */}
+                        {/* Checkboxes Falabella y Demo (solo admin) */}
                         {!isSupervisor && (
-                            <div className="flex items-center gap-2 px-1 text-xs text-slate-600 font-medium">
+                            <div className="flex flex-wrap items-center gap-3 px-1 text-xs text-slate-600 font-medium">
                                 <label className="flex items-center gap-1.5 cursor-pointer hover:text-blue-600 transition-colors select-none">
                                     <input
                                         type="checkbox"
@@ -484,6 +511,16 @@ const AdminLibroNovedadesPage: React.FC = () => {
                                     />
                                     Incluir Falabella
                                 </label>
+                                <IncludeDemoToggle
+                                    checked={includeDemo}
+                                    onChange={(checked) => {
+                                        setIncludeDemo(checked);
+                                        if (!checked && siteFilter !== 'all' && demoContext.demoSiteIds.has(siteFilter)) {
+                                            setSiteFilter('all');
+                                            setSiteInputValue('');
+                                        }
+                                    }}
+                                />
                             </div>
                         )}
                     </div>
@@ -676,7 +713,10 @@ const AdminLibroNovedadesPage: React.FC = () => {
             )}
             </>
             ) : (
-                <AdminNovedadesSeguimiento />
+                <AdminNovedadesSeguimiento
+                    includeDemo={includeDemo}
+                    onChangeIncludeDemo={setIncludeDemo}
+                />
             )}
         </div>
     );
