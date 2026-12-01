@@ -653,8 +653,10 @@ export interface SignatureTemplate {
   pageType: 'last' | 'specific'; // Última hoja o página específica
   pageNumber?: number;     // Solo si pageType === 'specific'
   position?: 'left' | 'center' | 'right'; // Posición horizontal (Legacy)
-  posicionX?: number;      // Posición horizontal (px PDF, 0-500)
-  posicionY: number;       // Distancia desde el fondo de la página (px PDF, 0-200)
+  posicionX?: number;      // Posición horizontal (px PDF)
+  posicionY: number;       // Distancia desde el fondo de la página (px PDF)
+  pageWidth?: number;      // Ancho de hoja de referencia en pt PDF (ej. 612 Carta, 595 A4)
+  pageHeight?: number;     // Alto de hoja de referencia en pt PDF (ej. 792 Carta, 842 A4)
   creadoEn: string;        // ISO timestamp
   actualizadoEn?: string;  // ISO timestamp
 }

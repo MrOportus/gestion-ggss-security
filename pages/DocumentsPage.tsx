@@ -1,5 +1,6 @@
 import React, { useState, useMemo, useEffect } from 'react';
 import { useAppStore } from '../store/useAppStore';
+import { fitSignatureImageInBox, resolvePdfSignatureBox } from '../lib/signaturePositioning';
 import {
     FileText,
     Upload,
@@ -151,6 +152,7 @@ const DocumentsPage: React.FC = () => {
     // Estado para preview manual (Vista previa real en el wizard)
     const [manualDemoUrl, setManualDemoUrl] = useState<string | null>(null);
     const [manualDemoNumPages, setManualDemoNumPages] = useState<number | null>(null);
+    const [manualDemoPageSize, setManualDemoPageSize] = useState<{ width: number; height: number }>({ width: 612, height: 792 });
 
     useEffect(() => {
         if (wizardFiles.length > 0) {
@@ -160,6 +162,7 @@ const DocumentsPage: React.FC = () => {
         } else {
             setManualDemoUrl(null);
             setManualDemoNumPages(null);
+            setManualDemoPageSize({ width: 612, height: 792 });
         }
     }, [wizardFiles]);
 
@@ -175,6 +178,7 @@ const DocumentsPage: React.FC = () => {
     const [tplDemoFile, setTplDemoFile] = useState<File | null>(null);
     const [tplDemoUrl, setTplDemoUrl] = useState<string | null>(null);
     const [tplDemoNumPages, setTplDemoNumPages] = useState<number | null>(null);
+    const [tplDemoPageSize, setTplDemoPageSize] = useState<{ width: number; height: number }>({ width: 612, height: 792 });
     const [tplSaving, setTplSaving] = useState(false);
 
     // Selección de Destinatarios
@@ -314,12 +318,24 @@ const DocumentsPage: React.FC = () => {
                 signatureConfig = {
                     page: selectedTpl.pageType,
                     posicionY: selectedTpl.posicionY,
+                    boxWidth: 120,
+                    boxHeight: 50,
+                    ...(selectedTpl.pageWidth ? { pageWidth: selectedTpl.pageWidth } : {}),
+                    ...(selectedTpl.pageHeight ? { pageHeight: selectedTpl.pageHeight } : {}),
                     ...(selectedTpl.position ? { position: selectedTpl.position } : {}),
                     ...(selectedTpl.posicionX !== undefined ? { posicionX: selectedTpl.posicionX } : {}),
                     ...(selectedTpl.pageType === 'specific' ? { pageNumber: selectedTpl.pageNumber } : {})
                 };
             } else {
-                signatureConfig = { page: sigPageType, posicionX: sigPosicionX, posicionY: sigPosicionY };
+                signatureConfig = {
+                    page: sigPageType,
+                    posicionX: sigPosicionX,
+                    posicionY: sigPosicionY,
+                    boxWidth: 120,
+                    boxHeight: 50,
+                    pageWidth: manualDemoPageSize.width,
+                    pageHeight: manualDemoPageSize.height,
+                };
                 if (sigPageType === 'specific') signatureConfig.pageNumber = Number(sigPageNumber);
             }
 
@@ -426,31 +442,17 @@ const DocumentsPage: React.FC = () => {
         }
 
         const selectedPage = pages[pageIndex];
-        const { width: pdfWidth } = selectedPage.getSize();
+        const { width: pdfWidth, height: pdfHeight } = selectedPage.getSize();
 
-        let baseSigX = (docToSign.signatureConfig as any)?.posicionX;
-        let baseSigY = (docToSign.signatureConfig as any)?.posicionY;
-        const usesExactBoxWidth =
-            (docToSign.signatureConfig as any)?.boxWidth === 120 ||
-            (docToSign.signatureConfig as any)?.targetPageResolved !== undefined;
-
-        let x = baseSigX !== undefined
-            ? (usesExactBoxWidth ? baseSigX : baseSigX + (200 - 120) / 2)
-            : ((pdfWidth - 120) / 2);
-        if (docToSign.signatureConfig?.position === 'left') {
-            x = 50;
-        } else if (docToSign.signatureConfig?.position === 'right') {
-            x = pdfWidth - 120 - 50;
-        }
-
-        const y = baseSigY !== undefined ? baseSigY : 40;
-
+        const targetBox = resolvePdfSignatureBox(docToSign.signatureConfig as any, pdfWidth, pdfHeight);
         const signatureImage = await pdfDoc.embedPng(worker.signatureUrl);
+        const fittedSig = fitSignatureImageInBox(signatureImage.width, signatureImage.height, targetBox);
+
         selectedPage.drawImage(signatureImage, {
-            x,
-            y,
-            width: 120,
-            height: 50,
+            x: fittedSig.x,
+            y: fittedSig.y,
+            width: fittedSig.width,
+            height: fittedSig.height,
         });
 
         const font = await pdfDoc.embedFont(StandardFonts.Helvetica);
@@ -1292,13 +1294,13 @@ const DocumentsPage: React.FC = () => {
                                                             <span>{sigPosicionX}px</span>
                                                         </label>
                                                         <input
-                                                            type="range" min="10" max="550" step="5"
+                                                            type="range" min="10" max={Math.max(10, manualDemoPageSize.width - 130)} step="2"
                                                             value={sigPosicionX}
                                                             onChange={(e) => setSigPosicionX(Number(e.target.value))}
                                                             className="w-full accent-blue-600"
                                                         />
                                                         <div className="flex justify-between text-[9px] text-blue-400 font-bold">
-                                                            <span>Izquierda (10)</span><span>Derecha (550)</span>
+                                                            <span>Izquierda (10)</span><span>Derecha ({Math.max(10, manualDemoPageSize.width - 130)})</span>
                                                         </div>
                                                     </div>
                                                     <div className="space-y-2">
@@ -1307,13 +1309,13 @@ const DocumentsPage: React.FC = () => {
                                                             <span>{sigPosicionY}px</span>
                                                         </label>
                                                         <input
-                                                            type="range" min="10" max="760" step="5"
+                                                            type="range" min="10" max={Math.max(10, manualDemoPageSize.height - 60)} step="2"
                                                             value={sigPosicionY}
                                                             onChange={(e) => setSigPosicionY(Number(e.target.value))}
                                                             className="w-full accent-blue-600"
                                                         />
                                                         <div className="flex justify-between text-[9px] text-blue-400 font-bold">
-                                                            <span>Fondo (10px)</span><span>Alto (760px)</span>
+                                                            <span>Fondo (10px)</span><span>Alto ({Math.max(10, manualDemoPageSize.height - 60)}px)</span>
                                                         </div>
                                                     </div>
                                                 </div>
@@ -1338,10 +1340,12 @@ const DocumentsPage: React.FC = () => {
                                                                         const rect = e.currentTarget.getBoundingClientRect();
                                                                         const ratioX = (e.clientX - rect.left) / rect.width;
                                                                         const ratioY = (e.clientY - rect.top) / rect.height;
-                                                                        let newX = Math.round((ratioX * 612) - 60);
-                                                                        let newY = Math.round(((1 - ratioY) * 792) - 25);
-                                                                        setSigPosicionX(Math.max(10, Math.min(612 - 130, newX)));
-                                                                        setSigPosicionY(Math.max(10, Math.min(792 - 60, newY)));
+                                                                        const docW = manualDemoPageSize.width || 612;
+                                                                        const docH = manualDemoPageSize.height || 792;
+                                                                        let newX = Math.round((ratioX * docW) - 60);
+                                                                        let newY = Math.round(((1 - ratioY) * docH) - 25);
+                                                                        setSigPosicionX(Math.max(10, Math.min(docW - 130, newX)));
+                                                                        setSigPosicionY(Math.max(10, Math.min(docH - 60, newY)));
                                                                     }}
                                                                     className="relative inline-block shadow-lg rounded bg-white cursor-crosshair select-none group"
                                                                     title="Haz clic en cualquier punto para ubicar la firma"
@@ -1351,15 +1355,24 @@ const DocumentsPage: React.FC = () => {
                                                                         width={window.innerWidth < 640 ? window.innerWidth - 80 : 400}
                                                                         renderAnnotationLayer={false}
                                                                         renderTextLayer={false}
+                                                                        onLoadSuccess={(pageData) => {
+                                                                            if (pageData?.originalWidth && pageData?.originalHeight) {
+                                                                                const w = Math.round(pageData.originalWidth);
+                                                                                const h = Math.round(pageData.originalHeight);
+                                                                                setManualDemoPageSize({ width: w, height: h });
+                                                                                setSigPosicionX(prev => Math.max(10, Math.min(w - 130, prev)));
+                                                                                setSigPosicionY(prev => Math.max(10, Math.min(h - 60, prev)));
+                                                                            }
+                                                                        }}
                                                                     />
-                                                                    {/* Recuadro de vista previa de firma — Carta (612×792) */}
+                                                                    {/* Recuadro de vista previa de firma — dimensiones dinámicas reales del PDF */}
                                                                     <div
                                                                         className="absolute bg-blue-500/20 border-2 border-blue-600 rounded-lg flex items-center justify-center p-[2px] shadow-md transition-all pointer-events-none"
                                                                         style={{
-                                                                            width: `${(120 / 612) * 100}%`,
-                                                                            height: `${(50 / 792) * 100}%`,
-                                                                            bottom: `${(sigPosicionY / 792) * 100}%`,
-                                                                            left: `${(sigPosicionX / 612) * 100}%`,
+                                                                            width: `${(120 / (manualDemoPageSize.width || 612)) * 100}%`,
+                                                                            height: `${(50 / (manualDemoPageSize.height || 792)) * 100}%`,
+                                                                            bottom: `${(sigPosicionY / (manualDemoPageSize.height || 792)) * 100}%`,
+                                                                            left: `${(sigPosicionX / (manualDemoPageSize.width || 612)) * 100}%`,
                                                                         }}
                                                                     >
                                                                         <div className="w-full h-full border border-dashed border-blue-600/40 rounded flex items-center justify-center text-[7px] font-black text-blue-900 uppercase tracking-tighter text-center leading-tight bg-white/40">
@@ -1922,7 +1935,14 @@ const DocumentsPage: React.FC = () => {
                                                                         pageType: tpl.pageType,
                                                                         pageNumber: tpl.pageNumber,
                                                                         position: tpl.position,
-                                                                        posicionY: tpl.posicionY
+                                                                        posicionX: tpl.posicionX,
+                                                                        posicionY: tpl.posicionY,
+                                                                        pageWidth: tpl.pageWidth,
+                                                                        pageHeight: tpl.pageHeight,
+                                                                    });
+                                                                    setTplDemoPageSize({
+                                                                        width: tpl.pageWidth || 612,
+                                                                        height: tpl.pageHeight || 792,
                                                                     });
                                                                     setTplDemoFile(null);
                                                                     if (tplDemoUrl) URL.revokeObjectURL(tplDemoUrl);
@@ -2023,14 +2043,14 @@ const DocumentsPage: React.FC = () => {
                                                     <span>{tplForm.posicionX ?? 246}px</span>
                                                 </label>
                                                 <input
-                                                    type="range" min="10" max="550" step="5"
+                                                    type="range" min="10" max={Math.max(10, tplDemoPageSize.width - 130)} step="2"
                                                     value={tplForm.posicionX ?? 246}
-                                                    onChange={(e) => setTplForm({ ...tplForm, posicionX: Number(e.target.value) })}
+                                                    onChange={(e) => setTplForm({ ...tplForm, posicionX: Number(e.target.value), position: undefined })}
                                                     className="w-full accent-blue-600"
                                                 />
                                                 <div className="flex justify-between text-[9px] text-blue-400 font-bold">
                                                     <span>Izquierda (10)</span>
-                                                    <span>Derecha (550)</span>
+                                                    <span>Derecha ({Math.max(10, tplDemoPageSize.width - 130)})</span>
                                                 </div>
                                             </div>
                                             <div className="space-y-2">
@@ -2039,14 +2059,14 @@ const DocumentsPage: React.FC = () => {
                                                     <span>{tplForm.posicionY}px</span>
                                                 </label>
                                                 <input
-                                                    type="range" min="10" max="760" step="5"
+                                                    type="range" min="10" max={Math.max(10, tplDemoPageSize.height - 60)} step="2"
                                                     value={tplForm.posicionY}
                                                     onChange={(e) => setTplForm({ ...tplForm, posicionY: Number(e.target.value) })}
                                                     className="w-full accent-blue-600"
                                                 />
                                                 <div className="flex justify-between text-[9px] text-blue-400 font-bold">
                                                     <span>Fondo (10px)</span>
-                                                    <span>Alto (760px)</span>
+                                                    <span>Alto ({Math.max(10, tplDemoPageSize.height - 60)}px)</span>
                                                 </div>
                                             </div>
                                         </div>
@@ -2084,6 +2104,7 @@ const DocumentsPage: React.FC = () => {
                                                             if (tplDemoUrl) URL.revokeObjectURL(tplDemoUrl);
                                                             setTplDemoUrl(null);
                                                             setTplDemoNumPages(null);
+                                                            setTplDemoPageSize({ width: 612, height: 792 });
                                                         }}
                                                         className="p-1.5 text-slate-400 hover:text-red-500 transition-colors"
                                                         title="Eliminar PDF de prueba"
@@ -2105,12 +2126,17 @@ const DocumentsPage: React.FC = () => {
                                                                 const rect = e.currentTarget.getBoundingClientRect();
                                                                 const ratioX = (e.clientX - rect.left) / rect.width;
                                                                 const ratioY = (e.clientY - rect.top) / rect.height;
-                                                                let newX = Math.round((ratioX * 612) - 60);
-                                                                let newY = Math.round(((1 - ratioY) * 792) - 25);
+                                                                const docW = tplDemoPageSize.width || 612;
+                                                                const docH = tplDemoPageSize.height || 792;
+                                                                let newX = Math.round((ratioX * docW) - 60);
+                                                                let newY = Math.round(((1 - ratioY) * docH) - 25);
                                                                 setTplForm(prev => ({
                                                                     ...prev,
-                                                                    posicionX: Math.max(10, Math.min(612 - 130, newX)),
-                                                                    posicionY: Math.max(10, Math.min(792 - 60, newY))
+                                                                    position: undefined,
+                                                                    posicionX: Math.max(10, Math.min(docW - 130, newX)),
+                                                                    posicionY: Math.max(10, Math.min(docH - 60, newY)),
+                                                                    pageWidth: docW,
+                                                                    pageHeight: docH,
                                                                 }));
                                                             }}
                                                             className="relative inline-block shadow-lg rounded bg-white cursor-crosshair select-none group"
@@ -2121,15 +2147,29 @@ const DocumentsPage: React.FC = () => {
                                                                 width={window.innerWidth < 640 ? window.innerWidth - 80 : 400}
                                                                 renderAnnotationLayer={false}
                                                                 renderTextLayer={false}
+                                                                onLoadSuccess={(pageData) => {
+                                                                    if (pageData?.originalWidth && pageData?.originalHeight) {
+                                                                        const w = Math.round(pageData.originalWidth);
+                                                                        const h = Math.round(pageData.originalHeight);
+                                                                        setTplDemoPageSize({ width: w, height: h });
+                                                                        setTplForm(prev => ({
+                                                                            ...prev,
+                                                                            pageWidth: w,
+                                                                            pageHeight: h,
+                                                                            posicionX: Math.max(10, Math.min(w - 130, prev.posicionX ?? 246)),
+                                                                            posicionY: Math.max(10, Math.min(h - 60, prev.posicionY)),
+                                                                        }));
+                                                                    }
+                                                                }}
                                                             />
-                                                            {/* Recuadro de vista previa de firma — dimensiones Carta (612×792 pts) */}
+                                                            {/* Recuadro de vista previa de firma — dimensiones dinámicas reales del PDF */}
                                                             <div
                                                                 className="absolute bg-blue-500/20 border-2 border-blue-600 rounded-lg flex items-center justify-center p-[2px] shadow-md transition-all pointer-events-none"
                                                                 style={{
-                                                                    width: `${(120 / 612) * 100}%`,
-                                                                    height: `${(50 / 792) * 100}%`,
-                                                                    bottom: `${(tplForm.posicionY / 792) * 100}%`,
-                                                                    left: `${((tplForm.posicionX ?? 246) / 612) * 100}%`,
+                                                                    width: `${(120 / (tplDemoPageSize.width || 612)) * 100}%`,
+                                                                    height: `${(50 / (tplDemoPageSize.height || 792)) * 100}%`,
+                                                                    bottom: `${(tplForm.posicionY / (tplDemoPageSize.height || 792)) * 100}%`,
+                                                                    left: `${((tplForm.posicionX ?? 246) / (tplDemoPageSize.width || 612)) * 100}%`,
                                                                 }}
                                                             >
                                                                 <div className="w-full h-full border border-dashed border-blue-600/40 rounded flex items-center justify-center text-[7px] font-black text-blue-900 uppercase tracking-tighter text-center bg-white/40">

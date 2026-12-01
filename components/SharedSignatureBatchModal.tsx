@@ -37,6 +37,7 @@ import {
 import { PDFDocument } from 'pdf-lib';
 import { Document, Page } from 'react-pdf';
 import { useAppStore } from '../store/useAppStore';
+import { resolvePdfSignatureBox } from '../lib/signaturePositioning';
 import { Employee, SignatureTemplate } from '../types';
 import { normalizeText } from '../lib/textUtils';
 
@@ -386,16 +387,31 @@ export const SharedSignatureBatchModal: React.FC<Props> = ({ isOpen, onClose, on
         }
     };
 
-    // Aplicar plantilla de firma si se selecciona
+    // Aplicar plantilla de firma si se selecciona (adaptando si el tamaño de hoja difiere)
     const handleSelectSignatureTemplate = (tplId: string) => {
         setSelectedTemplateId(tplId);
         const tpl = signatureTemplates.find(t => t.id === tplId);
         if (tpl) {
+            const docW = pagePdfDimensions.width || 612;
+            const docH = pagePdfDimensions.height || 792;
+            const adapted = resolvePdfSignatureBox(
+                {
+                    posicionX: tpl.posicionX,
+                    posicionY: tpl.posicionY,
+                    position: tpl.position,
+                    boxWidth: SIG_BOX_WIDTH,
+                    boxHeight: SIG_BOX_HEIGHT,
+                    pageWidth: tpl.pageWidth,
+                    pageHeight: tpl.pageHeight,
+                },
+                docW,
+                docH
+            );
             setSigConfig({
                 page: tpl.pageType,
                 pageNumber: tpl.pageNumber || 1,
-                posicionX: tpl.posicionX ?? 246,
-                posicionY: tpl.posicionY ?? 90
+                posicionX: Math.round(adapted.x),
+                posicionY: Math.round(adapted.y)
             });
         }
     };
@@ -442,7 +458,11 @@ export const SharedSignatureBatchModal: React.FC<Props> = ({ isOpen, onClose, on
                         page: sigConfig.page,
                         ...(sigConfig.page === 'specific' ? { pageNumber: sigConfig.pageNumber } : {}),
                         posicionX: sigConfig.posicionX,
-                        posicionY: sigConfig.posicionY
+                        posicionY: sigConfig.posicionY,
+                        boxWidth: SIG_BOX_WIDTH,
+                        boxHeight: SIG_BOX_HEIGHT,
+                        pageWidth: pagePdfDimensions.width,
+                        pageHeight: pagePdfDimensions.height
                     } as any
                 });
 
