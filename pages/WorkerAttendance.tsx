@@ -50,6 +50,7 @@ import IncidenciasPage from '../components/IncidenciasPage';
 import MarketTurnos from '../components/MarketTurnos';
 import { captureAndCompressPhoto } from '../lib/imageUtils';
 import { evaluateNocturnalClosure } from '../lib/phase5/nocturnalClosure';
+import { resolveActiveShiftLog, resolveWorkerActiveSite } from '../lib/activeShiftResolver';
 import MyExtraShifts from '../components/MyExtraShifts';
 import MyFixedShifts from '../components/MyFixedShifts';
 import AppUpdateBanner, { APP_VERSION } from '../components/AppUpdateBanner';
@@ -285,27 +286,13 @@ const WorkerAttendance: React.FC = () => {
     }
   }, [employee]);
 
-  // ── Determinar si hay turno abierto (usando el nuevo campo estado) ──
-  const activeAttendance = useAppStore(state => {
-    const empId = state.currentUser?.uid;
-    if (!empId) return undefined;
-    return state.attendanceLogs.find(
-      l => l.employeeId === empId && l.type === 'check_in' && l.estado === 'ABIERTO'
-    );
-  });
-
-  // Fallback: si no hay 'estado' (registros antiguos), usar la lógica previa
-  const lastLog = useAppStore(state => {
-    const empId = state.currentUser?.uid;
-    if (!empId) return undefined;
-    return state.attendanceLogs
-      .filter(l => l.employeeId === empId)
-      .sort((a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime())[0];
-  });
-
-  const isCheckedIn = activeAttendance !== undefined || (lastLog?.type === 'check_in' && lastLog?.estado !== 'CERRADO' && lastLog?.status !== 'completed');
-
-  const activeLog = activeAttendance || (isCheckedIn ? lastLog : undefined);
+  // ── Determinar si hay turno abierto (fuente única anti-turnos fantasma) ──
+  const attendanceLogs = useAppStore(state => state.attendanceLogs);
+  const activeLog = React.useMemo(
+    () => resolveActiveShiftLog(attendanceLogs, currentUser?.uid),
+    [attendanceLogs, currentUser?.uid],
+  );
+  const isCheckedIn = activeLog !== undefined;
 
   // ── Contador de tiempo transcurrido en vivo ─────────────────────────
   useEffect(() => {
@@ -874,11 +861,13 @@ const WorkerAttendance: React.FC = () => {
         timestamp: actionTimestamp,
         locationLat: finalCoords!.lat,
         locationLng: finalCoords!.lng,
-        siteId: activeLog.siteId ?? (employee.currentSiteId ?? null),
-        siteName: sites.find(s => String(s.id) === String(activeLog.siteId))?.name
-               || sites.find(s => s.id === employee.currentSiteId)?.name
+        siteId: activeLog.siteId ?? (currentSite?.id ?? (employee.currentSiteId || null)),
+        siteName: currentSite?.name
+               || sites.find(s => String(s.id) === String(activeLog.siteId))?.name
+               || sites.find(s => String(s.id) === String(employee.currentSiteId))?.name
                || 'Sin Sucursal',
         shiftId: activeLog.shiftId || null,
+        parentCheckInId: activeLog.id,
         localDate: dateStr,
         // Campos de cierre
         horaSalidaReal: actionTimestamp,
@@ -1008,9 +997,8 @@ const WorkerAttendance: React.FC = () => {
     </div>
   );
 
-  const resolvedSiteId = activeLog?.siteId ?? assignedSiteId ?? employee?.currentSiteId;
-  // Comparación robusta: convertir a string porque siteId puede ser number o string según el origen
-  const currentSite = sites.find(s => String(s.id) === String(resolvedSiteId));
+  // Fuente única de sucursal activa (compartida por Panel, Novedades y Rondas)
+  const currentSite = resolveWorkerActiveSite(sites, activeLog, employee, assignedSiteId);
   const displayShortName = employee
     ? `${employee.firstName || ''} ${(employee.lastNamePaterno || '').charAt(0).toUpperCase()}.`.trim()
     : '';
@@ -1307,7 +1295,11 @@ const WorkerAttendance: React.FC = () => {
         )}
 
         {step === 'rounds' && (
-          <RoundsControl onBack={() => setStep('status')} />
+          <RoundsControl
+            onBack={() => setStep('status')}
+            activeSite={currentSite}
+            assignedSiteId={assignedSiteId}
+          />
         )}
 
         {step === 'incidencias' && (

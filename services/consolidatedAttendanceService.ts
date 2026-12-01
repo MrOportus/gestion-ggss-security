@@ -116,8 +116,15 @@ export class ConsolidatedAttendanceService {
         let matchedCo: AttendanceLog | null = null;
         let pairingMethod = 'none';
 
+        // Prioridad 0: Vínculo explícito por parentCheckInId
+        const byParent = checkOuts.find(co => !usedCheckOutIds.has(co.id) && (co as any).parentCheckInId === ci.id);
+        if (byParent) {
+          matchedCo = byParent;
+          pairingMethod = 'explicit_parent_checkin_id';
+        }
+
         // Prioridad A: Mismo shiftId explícito
-        if (ci.shiftId) {
+        if (!matchedCo && ci.shiftId) {
           const found = checkOuts.find(co => !usedCheckOutIds.has(co.id) && co.shiftId === ci.shiftId);
           if (found) {
             matchedCo = found;

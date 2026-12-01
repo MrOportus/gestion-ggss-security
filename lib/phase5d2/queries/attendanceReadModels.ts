@@ -19,7 +19,7 @@ export interface AttendanceSessionReadModel {
   sucursalNombre?: string;
   sucursalResolution: string;
 
-  status: 'open' | 'closed';
+  status: 'open' | 'closed' | 'completed';
   attendanceStatus: 'presente' | 'ausente' | 'licencia' | 'vacaciones'; // Add others as needed
 
   checkInAt: string; // ISO String

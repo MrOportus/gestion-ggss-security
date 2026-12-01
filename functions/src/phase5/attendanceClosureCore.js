@@ -80,8 +80,15 @@ async function executeAttendanceClosure(db, params) {
       }
     }
 
-    // Si ya estaba cerrado, simplemente retornar (Idempotencia base)
+    // Si ya estaba cerrado, verificar consistencia de ambos flags (evita turnos fantasma)
     if (checkInData.status === 'completed' || checkInData.estado === 'CERRADO') {
+      if (checkInData.status !== 'completed' || checkInData.estado !== 'CERRADO') {
+        transaction.update(checkInRef, {
+          status: 'completed',
+          estado: 'CERRADO',
+        });
+        return { success: true, message: 'Estado inconsistente reparado (status=completed, estado=CERRADO).', checkOutId: null };
+      }
       return { success: true, message: 'La asistencia ya estaba cerrada.', checkOutId: null };
     }
 

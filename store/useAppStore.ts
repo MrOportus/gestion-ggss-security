@@ -964,24 +964,60 @@ export const useAppStore = create<AppState>()(
             }
           } else if (log.type === 'check_out') {
             try {
-              // 1. Marcar el check_in previo como 'completed' para que desaparezca de Turnos en Vivo
+              // 1. Marcar el check_in previo como completado y CERRADO atómicamente (evita turnos fantasma)
               const qCheckIn = query(
                 collection(db, "Asistencia"),
                 where("employeeId", "==", log.employeeId),
                 orderBy("timestamp", "desc"),
-                limit(10)
+                limit(15)
               );
               const snapshotCheckIn = await getDocs(qCheckIn);
-              const activeCheckIn = snapshotCheckIn.docs.find(d => d.data().type === 'check_in' && d.data().status !== 'completed');
-              if (activeCheckIn) {
+              const parentCheckInId = (log as any).parentCheckInId as string | undefined;
+              const checkOutMs = Date.parse(timestamp);
+
+              const targetCheckIn =
+                (parentCheckInId ? snapshotCheckIn.docs.find(d => d.id === parentCheckInId) : undefined) ||
+                snapshotCheckIn.docs.find(d => {
+                  const data = d.data();
+                  return data.type === 'check_in' && data.status !== 'completed' && data.estado !== 'CERRADO';
+                });
+
+              const closedIds = new Set<string>();
+              if (targetCheckIn) {
                 try {
-                  await updateDoc(doc(db, 'Asistencia', activeCheckIn.id), {
+                  await updateDoc(doc(db, 'Asistencia', targetCheckIn.id), {
                     status: 'completed',
-                    endTime: timestamp
+                    estado: 'CERRADO',
+                    endTime: timestamp,
+                    horaSalidaReal: timestamp,
+                    tipoCierre: (log as any).tipoCierre || 'MANUAL',
                   });
-                  console.log("[SYNC TURNOS] ✅ check_in previo marcado como completado:", activeCheckIn.id);
+                  closedIds.add(targetCheckIn.id);
+                  console.log("[SYNC TURNOS] ✅ check_in previo cerrado atómicamente:", targetCheckIn.id);
                 } catch (updateErr) {
-                  console.error("[SYNC TURNOS] ⚠️ Error actualizando check_in previo (puede ser falta de permisos):", updateErr);
+                  console.error("[SYNC TURNOS] ⚠️ Error actualizando check_in previo:", updateErr);
+                }
+              }
+
+              // Sanear cualquier check_in zombi anterior del mismo trabajador (estado ABIERTO o status active)
+              for (const d of snapshotCheckIn.docs) {
+                if (closedIds.has(d.id)) continue;
+                const data = d.data();
+                if (data.type !== 'check_in') continue;
+                const isStillOpenFlag = data.estado === 'ABIERTO' || data.status === 'active';
+                const dMs = Date.parse(data.timestamp || '');
+                if (isStillOpenFlag && (!Number.isNaN(checkOutMs) && !Number.isNaN(dMs) && dMs <= checkOutMs)) {
+                  try {
+                    await updateDoc(doc(db, 'Asistencia', d.id), {
+                      status: 'completed',
+                      estado: 'CERRADO',
+                      ...(data.endTime ? {} : { endTime: timestamp }),
+                    });
+                    closedIds.add(d.id);
+                    console.log("[SYNC TURNOS] 🧹 Turno fantasma previo saneado al cerrar:", d.id);
+                  } catch (zombieErr) {
+                    console.warn("[SYNC TURNOS] No se pudo sanear turno previo:", d.id, zombieErr);
+                  }
                 }
               }
 
@@ -999,6 +1035,17 @@ export const useAppStore = create<AppState>()(
                 updatedAt: Timestamp.fromDate(new Date())
               }, { merge: true });
               console.log("[SYNC TURNOS] ✅ asistencia_manual creado con éxito:", manualDocId);
+
+              // Reflejar inmediatamente el cierre en el estado local de Zustand (evita rebote visual)
+              if (closedIds.size > 0) {
+                set((state) => ({
+                  attendanceLogs: state.attendanceLogs.map(existing =>
+                    closedIds.has(existing.id)
+                      ? { ...existing, status: 'completed', estado: 'CERRADO', endTime: existing.endTime || timestamp }
+                      : existing
+                  )
+                }));
+              }
               
               // La sucursal asignada en el perfil del colaborador se conserva al terminar el turno:
               // no se limpia currentSiteId (antes se reseteaba a 0 y el trabajador desaparecía de Gestión de Turnos).

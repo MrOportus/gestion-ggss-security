@@ -223,7 +223,9 @@ export const ConsolidatedAttendanceDetailModal: React.FC<Props> = ({
             <div className="grid grid-cols-2 md:grid-cols-4 gap-3 text-xs">
               <div>
                 <p className="text-[10px] font-bold text-slate-400 uppercase">Estado</p>
-                <p className="font-bold text-slate-800 capitalize">{item.status === 'closed' ? 'Cerrado' : 'Abierto'}</p>
+                <p className="font-bold text-slate-800 capitalize">
+                  {item.status === 'closed' || item.status === 'completed' ? 'Cerrado' : 'Abierto'}
+                </p>
               </div>
               <div>
                 <p className="text-[10px] font-bold text-slate-400 uppercase">Duración</p>

@@ -197,7 +197,7 @@ const AttendancePage: React.FC = () => {
                 'GPS Ingreso': session.checkInGps ? `${session.checkInGps.lat}, ${session.checkInGps.lng}` : 'N/D',
                 'Hora Salida': session.checkOutAt ? new Date(session.checkOutAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '-',
                 'GPS Salida': session.checkOutGps ? `${session.checkOutGps.lat}, ${session.checkOutGps.lng}` : (session.checkOutGpsUnreliable ? 'Heredado / N/D' : 'N/D'),
-                'Estado': session.status === 'closed' ? 'Cerrado' : 'Abierto',
+                'Estado': session.status === 'closed' || session.status === 'completed' ? 'Cerrado' : 'Abierto',
                 'Tipo Cierre': session.closureType,
                 'Actor Cierre': session.closureActor || '-',
                 'Duración (Horas)': session.workedMinutes !== null ? (session.workedMinutes / 60).toFixed(1) : '-',

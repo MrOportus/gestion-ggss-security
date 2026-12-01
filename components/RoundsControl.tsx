@@ -20,7 +20,7 @@ import {
     WifiOff,
     RefreshCw,
 } from 'lucide-react';
-import { GuardRound } from '../types';
+import { GuardRound, Site } from '../types';
 import { noSleep } from '../lib/noSleep';
 import { captureAndCompressPhoto, compressImage, blobToDataUrl, ImageWatermarkData } from '../lib/imageUtils';
 import { roundsDB, PendingEvidence } from '../lib/roundsDB';
@@ -28,6 +28,7 @@ import { Capacitor } from '@capacitor/core';
 import { Camera as CapacitorCamera } from '@capacitor/camera';
 import { useSecurityGeolocation } from '../hooks/useSecurityGeolocation';
 import { isValidLocation, GpsPoint } from '../lib/gpsUtils';
+import { resolveActiveShiftLog, resolveWorkerActiveSite } from '../lib/activeShiftResolver';
 
 /** Lightweight local representation of a photo taken during the round. */
 interface LocalEvidence {
@@ -43,11 +44,16 @@ interface LocalEvidence {
 
 interface RoundsControlProps {
     onBack: () => void;
+    /** Sucursal operativa ya resuelta por WorkerAttendance (misma fuente que Novedades) */
+    activeSite?: Site;
+    /** Sucursal programada del día (respaldo si el perfil tiene currentSiteId en 0) */
+    assignedSiteId?: string | null;
 }
 
-const RoundsControl: React.FC<RoundsControlProps> = ({ onBack }) => {
+const RoundsControl: React.FC<RoundsControlProps> = ({ onBack, activeSite, assignedSiteId }) => {
     const currentUser = useAppStore(state => state.currentUser);
     const guardRounds = useAppStore(state => state.guardRounds);
+    const attendanceLogs = useAppStore(state => state.attendanceLogs);
     const addGuardRound = useAppStore(state => state.addGuardRound);
     const updateGuardRound = useAppStore(state => state.updateGuardRound);
     const uploadFile = useAppStore(state => state.uploadFile);
@@ -81,7 +87,11 @@ const RoundsControl: React.FC<RoundsControlProps> = ({ onBack }) => {
 
 
     const employee = employees.find(e => e.id === currentUser?.uid);
-    const site = sites.find(s => s.id === employee?.currentSiteId);
+    const activeShiftLog = React.useMemo(
+        () => resolveActiveShiftLog(attendanceLogs, currentUser?.uid),
+        [attendanceLogs, currentUser?.uid]
+    );
+    const site = activeSite || resolveWorkerActiveSite(sites, activeShiftLog, employee, assignedSiteId);
 
     // Filter last 10 rounds for this worker
     const myRounds = React.useMemo(() =>

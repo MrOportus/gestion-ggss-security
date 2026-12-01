@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { db } from '../../lib/firebase';
-import { doc, setDoc, deleteDoc } from 'firebase/firestore';
+import { doc, setDoc, deleteDoc, updateDoc } from 'firebase/firestore';
 import { getFunctions, httpsCallable } from 'firebase/functions';
 
 type ShiftStatus = 'programado' | 'asistio_manual' | 'asistio_manual_completed' | 'ausente' | 'noche' | 'descanso' | 'trasladado' | null;
@@ -149,9 +149,11 @@ export const useShiftManagementFacade = () => {
               siteId: site.id,
               siteName: site.name,
               timestamp: isCompleted ? endTimestamp : startTimestamp,
+              localDate: dateStr,
               type: isCompleted ? 'check_out' : 'check_in',
               isManual: true,
               status: isCompleted ? 'completed' : 'active',
+              estado: isCompleted ? 'CERRADO' : 'ABIERTO',
               startTime: startTimestamp,
               endTime: isCompleted ? endTimestamp : null,
               createdBy: currentUser?.uid || 'admin',
@@ -159,6 +161,17 @@ export const useShiftManagementFacade = () => {
               shiftId: progDocId,
               detalle: 'REGISTRO MANUAL'
             }, { merge: true }));
+
+            // Sincronizar currentSiteId en ficha del colaborador si quedó en 0/vacío o distinta
+            // para que pueda realizar rondas y novedades en la sucursal del turno activo manual
+            if (!isCompleted && site.id && String(emp.currentSiteId || '') !== String(site.id)) {
+              const numericSiteId = Number(site.id);
+              batchPromises.push(
+                updateDoc(doc(db, 'Colaboradores', empId), {
+                  currentSiteId: Number.isNaN(numericSiteId) ? site.id : numericSiteId,
+                }).catch((e) => console.warn('[ShiftFacade] No se pudo sincronizar currentSiteId:', empId, e))
+              );
+            }
           }
         } else if (status === 'ausente') {
           batchPromises.push(setDoc(manualRef, {

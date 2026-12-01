@@ -244,12 +244,12 @@ export const ConsolidatedAttendanceTable: React.FC<Props> = ({ items, isLoading 
                     <td className="px-5 py-4 text-center whitespace-nowrap">
                       <span
                         className={`inline-block px-3 py-1 rounded-xl text-[10px] font-black uppercase tracking-wider ${
-                          session.status === 'closed'
+                          session.status === 'closed' || session.status === 'completed'
                             ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
                             : 'bg-amber-50 text-amber-700 border border-amber-200'
                         }`}
                       >
-                        {session.status === 'closed' ? 'Cerrado' : 'Abierto'}
+                        {session.status === 'closed' || session.status === 'completed' ? 'Cerrado' : 'Abierto'}
                       </span>
                     </td>
 
