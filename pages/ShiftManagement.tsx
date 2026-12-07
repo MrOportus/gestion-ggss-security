@@ -356,9 +356,9 @@ const ShiftManagement: React.FC = () => {
         };
     }, [firstDay, lastDay, selectedSiteId]);
 
-    // Refrescar contratos al cambiar de mes o sucursal para que el badge contractual sea preciso
+    // Refrescar todos los contratos al cambiar de mes para mantener consistencia con RRHH (sin truncar contratos nuevos)
     useEffect(() => {
-        fetchContratos({ limit: 500 });
+        fetchContratos();
     }, [firstDay, fetchContratos]);
 
     // --- Helpers ---

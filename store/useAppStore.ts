@@ -28,6 +28,7 @@ import {
   query,
   where,
   orderBy,
+  documentId,
   limit,
   onSnapshot,
   Timestamp,
@@ -1595,7 +1596,12 @@ export const useAppStore = create<AppState>()(
             q = query(q, where('estado', '==', filtros.estado));
           }
           if (filtros?.limit) {
-            q = query(q, limit(filtros.limit));
+            if (!filtros?.colaboradorId && !filtros?.estado) {
+              // Si se solicita límite global, priorizar los contratos más recientes por ID en vez de truncar los nuevos
+              q = query(q, orderBy(documentId(), 'desc'), limit(filtros.limit));
+            } else {
+              q = query(q, limit(filtros.limit));
+            }
           }
           // Para RRHH, cargamos solo los contratos requeridos en el dashboard
           const snapshot = await getDocs(q);
