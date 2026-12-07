@@ -1,12 +1,14 @@
 
-import React, { useState, useMemo, useEffect } from 'react';
+import React, { useState, useMemo, useEffect, useRef } from 'react';
 import { Employee, Document } from '../types';
 import { useAppStore } from '../store/useAppStore';
 import { 
   X, FileText, Edit2, Save, MapPin, User, Shield, Briefcase, Heart, 
   AlertCircle, Trash2, AlertTriangle, Download, Plus, RefreshCw, 
-  FileCheck, ExternalLink, ShieldCheck, Link2, Calendar, Clock
+  FileCheck, ExternalLink, ShieldCheck, Link2, Calendar, Clock,
+  ChevronDown, Check
 } from 'lucide-react';
+import { normalizeText } from '../lib/textUtils';
 import GeneratePasswordButton from './GeneratePasswordButton';
 import { ContractManagementModal } from './ContractManagementModal';
 import { ContractEmissionModalV2 } from './ContractEmissionModalV2';
@@ -17,6 +19,206 @@ interface EmployeeModalProps {
   employee: Employee;
   onClose: () => void;
 }
+
+interface SelectOption {
+  val: string | number;
+  label: string;
+}
+
+const SearchableOptionSelect: React.FC<{
+  name: string;
+  value: any;
+  options: SelectOption[];
+  placeholder?: string;
+  onChange: (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement>) => void;
+}> = ({ name, value, options, placeholder = 'Buscar sucursal...', onChange }) => {
+  const containerRef = useRef<HTMLDivElement>(null);
+  const inputRef = useRef<HTMLInputElement>(null);
+
+  const selectedOption = useMemo(
+    () => options.find((o) => String(o.val) === String(value ?? '')),
+    [options, value]
+  );
+
+  const [isOpen, setIsOpen] = useState(false);
+  const [isTyping, setIsTyping] = useState(false);
+  const [query, setQuery] = useState('');
+  const [highlightedIndex, setHighlightedIndex] = useState(0);
+
+  const filteredOptions = useMemo(() => {
+    if (!isTyping || !query.trim()) return options;
+    const normQuery = normalizeText(query.trim());
+    return options.filter((opt) => normalizeText(opt.label).includes(normQuery));
+  }, [options, isTyping, query]);
+
+  useEffect(() => {
+    const handleClickOutside = (event: MouseEvent) => {
+      if (containerRef.current && !containerRef.current.contains(event.target as Node)) {
+        setIsOpen(false);
+        setIsTyping(false);
+        setQuery('');
+      }
+    };
+    document.addEventListener('mousedown', handleClickOutside);
+    return () => document.removeEventListener('mousedown', handleClickOutside);
+  }, []);
+
+  useEffect(() => {
+    if (highlightedIndex >= filteredOptions.length) {
+      setHighlightedIndex(0);
+    }
+  }, [filteredOptions.length, highlightedIndex]);
+
+  const handleSelect = (opt: SelectOption) => {
+    onChange({ target: { name, value: opt.val } } as any);
+    setIsOpen(false);
+    setIsTyping(false);
+    setQuery('');
+  };
+
+  const handleOpenAll = () => {
+    setIsOpen(true);
+    setIsTyping(false);
+    setQuery('');
+    const currentIdx = options.findIndex((o) => String(o.val) === String(value ?? ''));
+    setHighlightedIndex(currentIdx >= 0 ? currentIdx : 0);
+  };
+
+  const handleKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (!isOpen && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) {
+      e.preventDefault();
+      handleOpenAll();
+      return;
+    }
+    if (!isOpen) return;
+
+    if (e.key === 'ArrowDown') {
+      e.preventDefault();
+      setHighlightedIndex((prev) => (filteredOptions.length > 0 ? (prev + 1) % filteredOptions.length : 0));
+    } else if (e.key === 'ArrowUp') {
+      e.preventDefault();
+      setHighlightedIndex((prev) =>
+        filteredOptions.length > 0 ? (prev - 1 + filteredOptions.length) % filteredOptions.length : 0
+      );
+    } else if (e.key === 'Enter') {
+      e.preventDefault();
+      const target = filteredOptions[highlightedIndex];
+      if (target) handleSelect(target);
+    } else if (e.key === 'Escape') {
+      e.preventDefault();
+      setIsOpen(false);
+      setIsTyping(false);
+      setQuery('');
+    }
+  };
+
+  const inputValue = isTyping ? query : (selectedOption?.label || '');
+
+  return (
+    <div ref={containerRef} className="relative">
+      <div className="relative flex items-center">
+        <input
+          ref={inputRef}
+          type="text"
+          name={name}
+          autoComplete="off"
+          placeholder={placeholder}
+          value={inputValue}
+          onFocus={(e) => {
+            handleOpenAll();
+            e.currentTarget.select();
+          }}
+          onClick={() => {
+            if (!isOpen) handleOpenAll();
+          }}
+          onChange={(e) => {
+            setIsOpen(true);
+            setIsTyping(true);
+            setQuery(e.target.value);
+            setHighlightedIndex(0);
+          }}
+          onKeyDown={handleKeyDown}
+          className="w-full bg-blue-50/50 border-b-2 border-blue-200 p-1.5 pr-12 text-sm font-medium focus:border-blue-500 outline-none transition-colors"
+        />
+        <div className="absolute right-1 flex items-center gap-0.5">
+          {isOpen && inputValue && (
+            <button
+              type="button"
+              tabIndex={-1}
+              title="Limpiar búsqueda"
+              onMouseDown={(e) => {
+                e.preventDefault();
+                setIsOpen(true);
+                setIsTyping(true);
+                setQuery('');
+                setHighlightedIndex(0);
+                inputRef.current?.focus();
+              }}
+              className="p-1 text-slate-400 hover:text-slate-600 rounded"
+            >
+              <X size={13} />
+            </button>
+          )}
+          <button
+            type="button"
+            tabIndex={-1}
+            aria-label="Mostrar opciones"
+            onMouseDown={(e) => {
+              e.preventDefault();
+              if (isOpen) {
+                setIsOpen(false);
+                setIsTyping(false);
+                setQuery('');
+              } else {
+                handleOpenAll();
+                inputRef.current?.focus();
+              }
+            }}
+            className="p-1 text-slate-400 hover:text-blue-600 rounded transition-colors"
+          >
+            <ChevronDown size={15} className={`transition-transform ${isOpen ? 'rotate-180 text-blue-600' : ''}`} />
+          </button>
+        </div>
+      </div>
+
+      {isOpen && (
+        <div className="absolute left-0 right-0 top-full mt-1 z-50 bg-white border border-slate-200 rounded-xl shadow-xl max-h-60 overflow-y-auto py-1">
+          {filteredOptions.length === 0 ? (
+            <div className="px-3 py-2.5 text-xs text-slate-400 italic text-center">
+              No se encontraron sucursales para "{query}"
+            </div>
+          ) : (
+            filteredOptions.map((opt, idx) => {
+              const isSelected = String(opt.val) === String(value ?? '');
+              const isHighlighted = idx === highlightedIndex;
+              return (
+                <button
+                  key={`${opt.val}-${idx}`}
+                  type="button"
+                  onMouseDown={(e) => {
+                    e.preventDefault();
+                    handleSelect(opt);
+                  }}
+                  onMouseEnter={() => setHighlightedIndex(idx)}
+                  className={`w-full text-left px-3 py-2 text-sm flex items-center justify-between gap-2 transition-colors ${
+                    isSelected
+                      ? 'bg-blue-50 text-blue-700 font-bold'
+                      : isHighlighted
+                        ? 'bg-slate-100 text-slate-900 font-medium'
+                        : 'text-slate-700 font-medium hover:bg-slate-50'
+                  }`}
+                >
+                  <span className="truncate">{opt.label}</span>
+                  {isSelected && <Check size={14} className="text-blue-600 shrink-0" />}
+                </button>
+              );
+            })
+          )}
+        </div>
+      )}
+    </div>
+  );
+};
 
 // Helper para renderizar campos - Movido fuera del componente para evitar recreación y pérdida de foco
 const DataField = ({ label, value, name, type = "text", options = null, searchable = false, prefix = "", isEditing, onChange, displayValue: customDisplayValue }: {
@@ -51,25 +253,12 @@ const DataField = ({ label, value, name, type = "text", options = null, searchab
             {options.map((opt: any) => <option key={opt.val} value={opt.val}>{opt.label}</option>)}
           </select>
         ) : options && searchable ? (
-          <div className="relative">
-            <input
-              list={`list-${name}`}
-              name={name}
-              defaultValue={options.find((o: any) => String(o.val) === String(value))?.label || ''}
-              onChange={(e) => {
-                const matched = options.find((o: any) => o.label === e.target.value);
-                if (matched) {
-                  onChange({ target: { name, value: matched.val } } as any);
-                } else {
-                  onChange({ target: { name, value: '' } } as any);
-                }
-              }}
-              className="w-full bg-blue-50/50 border-b-2 border-blue-200 p-1.5 text-sm font-medium focus:border-blue-500 outline-none transition-colors"
-            />
-            <datalist id={`list-${name}`}>
-              {options.map((opt: any) => <option key={opt.val} value={opt.label} />)}
-            </datalist>
-          </div>
+          <SearchableOptionSelect
+            name={name}
+            value={value}
+            options={options}
+            onChange={onChange}
+          />
         ) : (
           <div className="relative">
             {prefix && <span className="absolute left-2 top-1.5 text-slate-500 text-sm font-bold">{prefix}</span>}
@@ -359,7 +548,19 @@ const EmployeeModal: React.FC<EmployeeModalProps> = ({ employee, onClose }) => {
 
             <div className="flex gap-2">
               {!isEditing ? (
-                <button onClick={() => setIsEditing(true)} className="flex items-center gap-2 px-5 py-2.5 bg-white border border-slate-200 text-slate-700 rounded-xl hover:bg-slate-50 transition shadow-sm font-bold text-sm">
+                <button
+                  onClick={() => {
+                    const fallbackSiteId =
+                      !editData.currentSiteId || Number(editData.currentSiteId) <= 0
+                        ? workerContracts[0]?.sucursalId && String(workerContracts[0].sucursalId) !== '0'
+                          ? (isNaN(Number(workerContracts[0].sucursalId)) ? (workerContracts[0].sucursalId as any) : Number(workerContracts[0].sucursalId))
+                          : 0
+                        : editData.currentSiteId;
+                    setEditData(prev => ({ ...prev, currentSiteId: fallbackSiteId }));
+                    setIsEditing(true);
+                  }}
+                  className="flex items-center gap-2 px-5 py-2.5 bg-white border border-slate-200 text-slate-700 rounded-xl hover:bg-slate-50 transition shadow-sm font-bold text-sm"
+                >
                   <Edit2 size={16} className="text-blue-600" /> Editar Ficha
                 </button>
               ) : (
@@ -478,17 +679,24 @@ const EmployeeModal: React.FC<EmployeeModalProps> = ({ employee, onClose }) => {
                 <DataField
                   label="Sucursal Asignada"
                   value={
-                    editData.currentSiteId && Number(editData.currentSiteId) > 0
-                      ? editData.currentSiteId
-                      : (workerContracts[0]?.sucursalId && String(workerContracts[0].sucursalId) !== '0'
-                          ? (isNaN(Number(workerContracts[0].sucursalId)) ? workerContracts[0].sucursalId : Number(workerContracts[0].sucursalId))
-                          : editData.currentSiteId)
+                    isEditing
+                      ? (editData.currentSiteId && String(editData.currentSiteId) !== '0' ? editData.currentSiteId : '')
+                      : (editData.currentSiteId && Number(editData.currentSiteId) > 0
+                          ? editData.currentSiteId
+                          : (workerContracts[0]?.sucursalId && String(workerContracts[0].sucursalId) !== '0'
+                              ? (isNaN(Number(workerContracts[0].sucursalId)) ? workerContracts[0].sucursalId : Number(workerContracts[0].sucursalId))
+                              : ''))
                   }
                   name="currentSiteId"
                   isEditing={isEditing}
                   searchable={true}
                   onChange={handleInputChange}
-                  options={[{ val: '', label: 'Sin Asignar' }, ...sites.map(s => ({ val: s.id, label: s.name }))]}
+                  options={[
+                    { val: '', label: 'Sin Asignar' },
+                    ...[...sites]
+                      .sort((a, b) => a.name.localeCompare(b.name, 'es', { sensitivity: 'base' }))
+                      .map(s => ({ val: s.id, label: s.name }))
+                  ]}
                 />
 
                 <DataField
