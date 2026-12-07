@@ -9,6 +9,14 @@ function normalizeRut(rut) {
   return rut.replace(/[\.\-\s]/g, "").toUpperCase();
 }
 
+function formatRutDisplay(rutNorm) {
+  if (!rutNorm || rutNorm.length < 2) return rutNorm;
+  const body = rutNorm.slice(0, -1);
+  const dv = rutNorm.slice(-1);
+  const formattedBody = body.replace(/\B(?=(\d{3})+(?!\d))/g, '.');
+  return `${formattedBody}-${dv}`;
+}
+
 exports.loginWithRut = onCall(
   {
     region: 'us-central1',
@@ -34,14 +42,62 @@ exports.loginWithRut = onCall(
       const indexRef = db.collection('RutIndex').doc(rutNorm);
       const indexDoc = await indexRef.get();
 
-      if (!indexDoc.exists) {
-        throw new HttpsError('not-found', 'Identificador o contraseña incorrectos.');
+      let uid = indexDoc.exists ? indexDoc.data().uid : null;
+      let userRecord = null;
+
+      // 2. Obtener el usuario en Firebase Auth usando el UID indexado
+      if (uid) {
+        try {
+          userRecord = await admin.auth().getUser(uid);
+        } catch (authLookupErr) {
+          if (authLookupErr?.code !== 'auth/user-not-found') {
+            throw authLookupErr;
+          }
+          userRecord = null;
+        }
       }
 
-      const uid = indexDoc.data().uid;
+      // 2b. Auto-reparación segura: si RutIndex faltaba o apuntaba a un duplicado/eliminado sin cuenta Auth,
+      //     buscar el colaborador real por rutNormalized o rut formateado que sí tenga cuenta en Firebase Auth.
+      if (!userRecord) {
+        const formattedRut = formatRutDisplay(rutNorm);
+        const [byNormSnap, byFormattedSnap] = await Promise.all([
+          db.collection('Colaboradores').where('rutNormalized', '==', rutNorm).limit(5).get(),
+          db.collection('Colaboradores').where('rut', '==', formattedRut).limit(5).get(),
+        ]);
 
-      // 2. Obtener el correo del usuario en Firebase Auth usando el UID
-      const userRecord = await admin.auth().getUser(uid);
+        const candidateDocs = new Map();
+        for (const d of [...byNormSnap.docs, ...byFormattedSnap.docs]) {
+          candidateDocs.set(d.id, d.data());
+        }
+
+        const authMatches = [];
+        for (const [candId, candData] of candidateDocs.entries()) {
+          if (!candData?.email) continue;
+          try {
+            const rec = await admin.auth().getUser(candId);
+            if (rec && rec.email) {
+              authMatches.push({ uid: candId, userRecord: rec });
+            }
+          } catch {
+            // Este candidato no tiene cuenta Auth — ignorar
+          }
+        }
+
+        if (authMatches.length === 1) {
+          uid = authMatches[0].uid;
+          userRecord = authMatches[0].userRecord;
+          await indexRef.set({
+            uid,
+            updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+            ...(indexDoc.exists ? {} : { createdAt: admin.firestore.FieldValue.serverTimestamp() }),
+          }, { merge: true });
+          console.log(`[loginWithRut] RutIndex/${rutNorm} auto-reparado -> UID ${uid}`);
+        } else {
+          throw new HttpsError('not-found', 'Identificador o contraseña incorrectos.');
+        }
+      }
+
       const email = userRecord.email;
 
       if (!email) {

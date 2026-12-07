@@ -9,6 +9,7 @@ import {
   ChevronDown, Check
 } from 'lucide-react';
 import { normalizeText } from '../lib/textUtils';
+import { normalizeRut } from '../lib/rutUtils';
 import GeneratePasswordButton from './GeneratePasswordButton';
 import { ContractManagementModal } from './ContractManagementModal';
 import { ContractEmissionModalV2 } from './ContractEmissionModalV2';
@@ -446,8 +447,13 @@ const EmployeeModal: React.FC<EmployeeModalProps> = ({ employee, onClose }) => {
   };
 
   const handleSave = async () => {
+    const rutNorm = normalizeRut(editData.rut);
+    if (!rutNorm || rutNorm.length < 7) {
+      showNotification('El RUT es obligatorio y no puede quedar vacío.', 'error');
+      return;
+    }
     try {
-      await updateEmployee(employee.id, editData);
+      await updateEmployee(employee.id, { ...editData, rut: editData.rut.trim() });
       setIsEditing(false);
     } catch {
       // El store ya gestiona y notifica el error al usuario

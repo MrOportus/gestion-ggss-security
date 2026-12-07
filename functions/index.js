@@ -772,6 +772,61 @@ exports.resetUserPassword = onCall(
         const employeeData = employeeDoc.data();
         const employeeEmail = employeeData.email;
 
+        // Helper para mantener RutIndex y rutNormalized sincronizados con el UID real de Auth
+        const syncRutIndexForAuthUser = async (targetUid, previousUid = null) => {
+            try {
+                const rawRut = employeeData.rut || '';
+                const rutNorm = String(rawRut).replace(/[\.\-\s]/g, '').toUpperCase();
+                if (!rutNorm || rutNorm.length < 7) return;
+
+                const indexRef = admin.firestore().collection('RutIndex').doc(rutNorm);
+                const indexSnap = await indexRef.get();
+                let shouldWrite = !indexSnap.exists;
+
+                if (indexSnap.exists) {
+                    const currentIndexedUid = indexSnap.data()?.uid;
+                    if (currentIndexedUid !== targetUid) {
+                        if (previousUid && currentIndexedUid === previousUid) {
+                            shouldWrite = true;
+                        } else if (!currentIndexedUid) {
+                            shouldWrite = true;
+                        } else {
+                            // Reparar si el UID indexado ya no existe en Colaboradores o no tiene cuenta Auth
+                            const indexedCol = await admin.firestore().collection('Colaboradores').doc(currentIndexedUid).get();
+                            if (!indexedCol.exists) {
+                                shouldWrite = true;
+                            } else {
+                                try {
+                                    await admin.auth().getUser(currentIndexedUid);
+                                } catch (e) {
+                                    if (e?.code === 'auth/user-not-found') {
+                                        shouldWrite = true;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if (shouldWrite) {
+                    await indexRef.set({
+                        uid: targetUid,
+                        updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+                        ...(indexSnap.exists ? {} : { createdAt: admin.firestore.FieldValue.serverTimestamp() }),
+                    }, { merge: true });
+                    console.log(`[RESET-PWD] RutIndex/${rutNorm} sincronizado -> UID ${targetUid}`);
+                }
+
+                if (employeeData.rutNormalized !== rutNorm) {
+                    await admin.firestore().collection('Colaboradores').doc(targetUid).set({
+                        rutNormalized: rutNorm,
+                    }, { merge: true });
+                }
+            } catch (syncErr) {
+                console.warn('[RESET-PWD] Advertencia sincronizando RutIndex:', syncErr?.message || syncErr);
+            }
+        };
+
         // 5. Verificar si el empleado es un usuario "bulk" (sin cuenta Auth)
         const isBulkUser = employeeId.startsWith('bulk-');
 
@@ -800,6 +855,7 @@ exports.resetUserPassword = onCall(
 
                 await admin.firestore().collection('Colaboradores').doc(newUid).set(updatedData);
                 await admin.firestore().collection('Colaboradores').doc(employeeId).delete();
+                await syncRutIndexForAuthUser(newUid, employeeId);
 
                 console.log(`[RESET-PWD] Usuario bulk ${employeeId} migrado a Auth con UID: ${newUid}`);
 
@@ -820,6 +876,7 @@ exports.resetUserPassword = onCall(
                         await admin.firestore().collection('Colaboradores').doc(employeeId).update({
                             tempPasswordLog: newPassword,
                         });
+                        await syncRutIndexForAuthUser(existingUser.uid, employeeId);
 
                         console.log(`[RESET-PWD] Contraseña actualizada para usuario bulk con email existente: ${employeeEmail}`);
 
@@ -846,6 +903,7 @@ exports.resetUserPassword = onCall(
             await admin.firestore().collection('Colaboradores').doc(employeeId).update({
                 tempPasswordLog: newPassword,
             });
+            await syncRutIndexForAuthUser(employeeId);
 
             console.log(`[RESET-PWD] Contraseña actualizada para usuario: ${employeeId} (${employeeData.firstName} ${employeeData.lastNamePaterno})`);
 
@@ -874,6 +932,7 @@ exports.resetUserPassword = onCall(
                     await admin.firestore().collection('Colaboradores').doc(employeeId).update({
                         tempPasswordLog: newPassword,
                     });
+                    await syncRutIndexForAuthUser(employeeId);
 
                     console.log(`[RESET-PWD] Cuenta Auth creada para usuario existente sin Auth: ${employeeId}`);
 

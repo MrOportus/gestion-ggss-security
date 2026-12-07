@@ -806,10 +806,24 @@ export const useAppStore = create<AppState>()(
           const emp = get().employees.find(e => e.id === id);
           if (!emp) throw new Error("Empleado no encontrado");
 
+          // 1. Nunca permitir dejar el RUT vacío o inválido al editar
+          if (data.rut !== undefined) {
+            const candidateNorm = normalizeRut(data.rut);
+            if (!candidateNorm || candidateNorm.length < 7) {
+              throw new Error("RUT_REQUIRED");
+            }
+          }
+
+          const oldRutNorm = emp.rutNormalized || normalizeRut(emp.rut);
           let newRutNorm: string | undefined = undefined;
-          if (data.rut && data.rut !== emp.rut) {
-             newRutNorm = normalizeRut(data.rut);
-             (data as any).rutNormalized = newRutNorm;
+          if (data.rut !== undefined) {
+            const candidateNorm = normalizeRut(data.rut);
+            if (candidateNorm !== oldRutNorm) {
+              newRutNorm = candidateNorm;
+              (data as any).rutNormalized = newRutNorm;
+            } else if (!emp.rutNormalized && candidateNorm) {
+              (data as any).rutNormalized = candidateNorm;
+            }
           }
 
           if (newRutNorm) {
@@ -817,15 +831,31 @@ export const useAppStore = create<AppState>()(
                const newIndexRef = doc(db, "RutIndex", newRutNorm!);
                const checkSnap = await transaction.get(newIndexRef);
                if (checkSnap.exists()) {
-                 throw new Error("RUT_ALREADY_EXISTS");
+                 const ownerUid = checkSnap.data()?.uid;
+                 if (ownerUid && ownerUid !== id) {
+                   // Verificar si el dueño del RutIndex aún existe en Colaboradores; si fue eliminado, reclamar el índice huérfano
+                   const ownerEmpSnap = await transaction.get(doc(db, 'Colaboradores', ownerUid));
+                   if (ownerEmpSnap.exists()) {
+                     throw new Error("RUT_ALREADY_EXISTS");
+                   }
+                 }
                }
-               
-               const oldRutNorm = emp.rutNormalized || normalizeRut(emp.rut);
-               const oldIndexRef = doc(db, "RutIndex", oldRutNorm);
-               
+
+               let shouldDeleteOldIndex = false;
+               let oldIndexRef: ReturnType<typeof doc> | null = null;
+               if (oldRutNorm && oldRutNorm !== newRutNorm) {
+                 oldIndexRef = doc(db, "RutIndex", oldRutNorm);
+                 const oldSnap = await transaction.get(oldIndexRef);
+                 if (oldSnap.exists() && oldSnap.data()?.uid === id) {
+                   shouldDeleteOldIndex = true;
+                 }
+               }
+
                const docRef = doc(db, 'Colaboradores', id);
-               
-               transaction.delete(oldIndexRef);
+
+               if (shouldDeleteOldIndex && oldIndexRef) {
+                 transaction.delete(oldIndexRef);
+               }
                transaction.set(newIndexRef, {
                  uid: id,
                  createdAt: serverTimestamp(),
@@ -876,7 +906,9 @@ export const useAppStore = create<AppState>()(
           }));
         } catch (error: any) {
           console.error("Error updating employee:", error);
-          if (error.message === 'RUT_ALREADY_EXISTS') {
+          if (error.message === 'RUT_REQUIRED') {
+            get().showNotification("El RUT es obligatorio y no puede quedar vacío.", "error");
+          } else if (error.message === 'RUT_ALREADY_EXISTS') {
             get().showNotification("El RUT ya está registrado en el sistema.", "warning");
           } else if (error.message?.includes('No se pudo actualizar el correo')) {
             get().showNotification(error.message, "error");
@@ -886,9 +918,28 @@ export const useAppStore = create<AppState>()(
       },
 
       deleteEmployee: async (id) => {
+        const empToDelete = get().employees.find(e => e.id === id);
         set((state) => ({ employees: state.employees.filter(e => e.id !== id) }));
         try {
+          let rutNorm = empToDelete ? (empToDelete.rutNormalized || normalizeRut(empToDelete.rut)) : '';
+          if (!rutNorm) {
+            const snap = await getDoc(doc(db, 'Colaboradores', id));
+            if (snap.exists()) {
+              const d = snap.data() as any;
+              rutNorm = d.rutNormalized || normalizeRut(d.rut);
+            }
+          }
+
           await deleteDoc(doc(db, 'Colaboradores', id));
+
+          // Limpiar RutIndex si pertenece al colaborador eliminado para evitar índices huérfanos
+          if (rutNorm) {
+            const indexRef = doc(db, 'RutIndex', rutNorm);
+            const indexSnap = await getDoc(indexRef);
+            if (indexSnap.exists() && indexSnap.data()?.uid === id) {
+              await deleteDoc(indexRef);
+            }
+          }
           // Nota: El usuario de Auth sigue existiendo. Firebase Client SDK no permite borrar usuarios
           // fácilmente sin re-autenticación. En un entorno real, se usaría Cloud Functions.
         } catch (error) {
