@@ -50,12 +50,18 @@ import IncidenciasPage from '../components/IncidenciasPage';
 import MarketTurnos from '../components/MarketTurnos';
 import { captureAndCompressPhoto } from '../lib/imageUtils';
 import { evaluateNocturnalClosure } from '../lib/phase5/nocturnalClosure';
-import { resolveActiveShiftLog, resolveWorkerActiveSite } from '../lib/activeShiftResolver';
+import {
+  resolveActiveShiftLog,
+  resolveProgrammedShiftSchedule,
+  resolveWorkerActiveSite,
+  validateShiftCheckInWindow,
+} from '../lib/activeShiftResolver';
 import MyExtraShifts from '../components/MyExtraShifts';
 import MyFixedShifts from '../components/MyFixedShifts';
 import AppUpdateBanner, { APP_VERSION } from '../components/AppUpdateBanner';
 import { useAppVersion } from '../hooks/useAppVersion';
 import { Capacitor } from '@capacitor/core';
+import { App as CapacitorApp } from '@capacitor/app';
 import { Geolocation } from '@capacitor/geolocation';
 import { toAbsoluteMinutes } from '../lib/phase5/shadowResolver';
 
@@ -365,7 +371,7 @@ const WorkerAttendance: React.FC = () => {
   };
 
   useEffect(() => {
-    // Solo cargamos logs al montar para tener el historial inicial
+    // Carga inicial de logs y rondas
     fetchAttendanceLogs();
     fetchGuardRounds();
 
@@ -374,10 +380,43 @@ const WorkerAttendance: React.FC = () => {
       console.log("Ubicación inicial no obtenida. Se solicitará al confirmar.");
     });
 
-    // LISTENER PARA CIERRE FORZADO DE SESIÓN
+    const unsubs: Array<() => void> = [];
+
+    // 1. LISTENER EN TIEMPO REAL PARA ASISTENCIA DEL GUARDIA
+    // Detecta al instante cierres automáticos (autoCloseShifts), cierres forzados por admin
+    // o turnos manuales activos sin necesidad de reiniciar la app.
     if (currentUser?.uid) {
+      const qMyAttendance = query(
+        collection(db, 'Asistencia'),
+        where('employeeId', '==', currentUser.uid),
+        orderBy('timestamp', 'desc'),
+        limit(25)
+      );
+      const unsubAttendance = onSnapshot(
+        qMyAttendance,
+        (snapshot) => {
+          if (snapshot.empty && snapshot.metadata.fromCache) return;
+          const liveLogs = snapshot.docs.map((d) => ({ ...d.data(), id: d.id } as any));
+          const liveIds = new Set(liveLogs.map((l) => l.id));
+          const pendingLocal = useAppStore
+            .getState()
+            .attendanceLogs.filter(
+              (l: any) =>
+                l.employeeId === currentUser.uid &&
+                !liveIds.has(l.id) &&
+                (l.isOfflinePending || String(l.id).startsWith('offline_'))
+            );
+          useAppStore.setState({ attendanceLogs: [...pendingLocal, ...liveLogs] });
+        },
+        (err) => {
+          console.warn('[WorkerAttendance] onSnapshot Asistencia warning:', err?.message || err);
+        }
+      );
+      unsubs.push(unsubAttendance);
+
+      // 2. LISTENER PARA CIERRE FORZADO DE SESIÓN
       let isInitialSnapshot = true;
-      const unsub = onSnapshot(firestoreDoc(db, 'Colaboradores', currentUser.uid), (snapshot) => {
+      const unsubForceLogout = onSnapshot(firestoreDoc(db, 'Colaboradores', currentUser.uid), (snapshot) => {
         if (isInitialSnapshot) {
           isInitialSnapshot = false;
           return;
@@ -390,9 +429,53 @@ const WorkerAttendance: React.FC = () => {
           }
         }
       });
-      return () => unsub();
+      unsubs.push(unsubForceLogout);
     }
+
+    // 3. REFRESCO AL VOLVER DESDE SEGUNDO PLANO (Android / iOS / PWA)
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'visible') {
+        fetchAttendanceLogs();
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    unsubs.push(() => document.removeEventListener('visibilitychange', handleVisibilityChange));
+
+    let capListenerRemoved = false;
+    let capHandle: { remove: () => Promise<void> } | null = null;
+    if (Capacitor.isNativePlatform()) {
+      CapacitorApp.addListener('appStateChange', ({ isActive }) => {
+        if (isActive) {
+          fetchAttendanceLogs();
+        }
+      })
+        .then((handle) => {
+          if (capListenerRemoved) {
+            void handle.remove();
+          } else {
+            capHandle = handle;
+          }
+        })
+        .catch(() => {});
+    }
+
+    return () => {
+      capListenerRemoved = true;
+      if (capHandle) {
+        void capHandle.remove();
+      }
+      unsubs.forEach((fn) => fn());
+    };
   }, [currentUser?.uid]);
+
+  // Si el turno se cierra remotamente (autoCloseShifts / admin) mientras el guardia está
+  // en Libro de Novedades, salir inmediatamente a la pantalla principal con aviso claro.
+  useEffect(() => {
+    if (step === 'incidencias' && !isCheckedIn) {
+      setStep('status');
+      showNotification('Tu turno fue cerrado. Inicia un nuevo turno para registrar novedades.', 'info');
+    }
+  }, [step, isCheckedIn]);
 
   // ── MANEJO DE NOTIFICACIONES (Navegación unificada) ────────────────
   useEffect(() => {
@@ -485,7 +568,31 @@ const WorkerAttendance: React.FC = () => {
         setValidationErrorType('no_turno');
         return;
       }
-      
+
+      // VALIDACIÓN 2B: VENTANA HORARIA DE INGRESO (máximo 2 horas antes del inicio real)
+      // Impide abrir por error un turno Noche (ej. 20:00–08:00) a las 07:50 AM al salir
+      // del turno anterior o al operar sobre la cuenta dejada abierta de otro guardia.
+      const programmedSite = sites.find(s => String(s.id) === String(shiftDoc.siteId));
+      const programmedSchedule = resolveProgrammedShiftSchedule(shiftDoc, programmedSite);
+      const workerFullName = `${employee!.firstName} ${employee!.lastNamePaterno}`.trim();
+      const windowCheck = validateShiftCheckInWindow(
+        dateStr,
+        programmedSchedule,
+        new Date(),
+        120,
+        workerFullName
+      );
+      if (!windowCheck.allowed) {
+        setLoading(false);
+        setValidationStep('idle');
+        setValidationError(
+          windowCheck.reason ||
+            `Tu turno programado (${programmedSchedule.inicio} a ${programmedSchedule.termino}) se habilita desde las ${windowCheck.earliestTimeStr} hrs.`
+        );
+        setValidationErrorType('no_turno');
+        return;
+      }
+
       validatedShiftDoc = shiftDoc;
     } catch (err) {
       console.error("Error verificando turno programado:", err);
@@ -641,21 +748,13 @@ const WorkerAttendance: React.FC = () => {
       const dateStr = getTodayDateStr();
       const actionTimestamp = now.toISOString();
       
-      const shiftStatus = validatedShiftDoc?.status || 'programado';
       const shiftSiteId = validatedShiftDoc?.siteId ? String(validatedShiftDoc.siteId) : null;
       if (!shiftSiteId) {
         throw new Error("No se pudo determinar la sucursal del turno programado.");
       }
 
       const shiftSite = sites.find(s => s.id.toString() === shiftSiteId);
-      const isNight = shiftStatus === 'noche';
-      const siteInicio = shiftSite?.horario?.inicio || DEFAULT_SITE_HORARIO.inicio;
-      const siteTermino = shiftSite?.horario?.termino || DEFAULT_SITE_HORARIO.termino;
-
-      const schedule = {
-        inicio: isNight ? siteTermino : siteInicio,
-        termino: isNight ? siteInicio : siteTermino,
-      };
+      const resolvedSchedule = resolveProgrammedShiftSchedule(validatedShiftDoc, shiftSite);
 
       const shiftId = `prog_${shiftSiteId}_${employee!.id}_${dateStr}`;
 
@@ -671,10 +770,10 @@ const WorkerAttendance: React.FC = () => {
         siteName: shiftSite?.name || 'Sin Sucursal',
         shiftId: shiftId,
         localDate: dateStr,
-        // Nuevos campos
-        turnoProgramadoInicio: schedule.inicio,
-        turnoProgramadoTermino: schedule.termino,
-        turnoProgramadoStatus: shiftStatus,
+        // Horario real resuelto desde programación + sucursal (X = día, N = noche)
+        turnoProgramadoInicio: resolvedSchedule.inicio,
+        turnoProgramadoTermino: resolvedSchedule.termino,
+        turnoProgramadoStatus: resolvedSchedule.turnoProgramadoStatus,
         estado: 'ABIERTO',
         detalle: 'APP MOVIL',
       } as any);
@@ -1003,9 +1102,21 @@ const WorkerAttendance: React.FC = () => {
     ? `${employee.firstName || ''} ${(employee.lastNamePaterno || '').charAt(0).toUpperCase()}.`.trim()
     : '';
 
-  // Horario del turno activo (calculado dinámicamente según la sucursal asignada)
+  // Horario del turno activo (calculado dinámicamente según el turno real y la sucursal asignada)
   const activeShiftSchedule = React.useMemo(() => {
-    const isNight = activeLog?.turnoProgramadoStatus === 'noche';
+    const hasSavedTimes = Boolean(activeLog?.turnoProgramadoInicio && activeLog?.turnoProgramadoTermino);
+    const savedStatus = String(activeLog?.turnoProgramadoStatus || '').toLowerCase();
+    const savedCrossesMidnight =
+      hasSavedTimes && activeLog!.turnoProgramadoTermino! < activeLog!.turnoProgramadoInicio!;
+    const isNight = savedStatus === 'noche' || savedCrossesMidnight;
+
+    if (hasSavedTimes && (savedStatus === 'noche' || savedStatus === 'dia' || savedCrossesMidnight)) {
+      return {
+        inicio: activeLog!.turnoProgramadoInicio!,
+        termino: activeLog!.turnoProgramadoTermino!,
+      };
+    }
+
     const siteInicio = currentSite?.horario?.inicio || DEFAULT_SITE_HORARIO.inicio;
     const siteTermino = currentSite?.horario?.termino || DEFAULT_SITE_HORARIO.termino;
 
@@ -1016,10 +1127,10 @@ const WorkerAttendance: React.FC = () => {
       };
     }
 
-    if (activeLog?.turnoProgramadoInicio && activeLog?.turnoProgramadoTermino) {
+    if (hasSavedTimes) {
       return {
-        inicio: activeLog.turnoProgramadoInicio,
-        termino: activeLog.turnoProgramadoTermino,
+        inicio: activeLog!.turnoProgramadoInicio!,
+        termino: activeLog!.turnoProgramadoTermino!,
       };
     }
 

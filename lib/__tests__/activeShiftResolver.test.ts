@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import { resolveActiveShiftLog, resolveWorkerActiveSite } from '../activeShiftResolver';
+import {
+  resolveActiveShiftLog,
+  resolveProgrammedShiftSchedule,
+  resolveWorkerActiveSite,
+  validateShiftCheckInWindow,
+} from '../activeShiftResolver';
 import type { AttendanceLog, Site } from '../../types';
 
 const SITES: Site[] = [
@@ -113,5 +118,81 @@ describe('activeShiftResolver', () => {
       '1787241336554',
     );
     expect(site?.id).toBe(1787241336554);
+  });
+
+  describe('resolveProgrammedShiftSchedule', () => {
+    it('detecta turno Noche (N) en sucursal 08:00-20:00 como 20:00 a 08:00 incluso sin objeto horario', () => {
+      const schedule = resolveProgrammedShiftSchedule(
+        { turno: 'N', status: 'programado' },
+        { horario: { inicio: '08:00', termino: '20:00' } },
+      );
+      expect(schedule).toEqual({
+        inicio: '20:00',
+        termino: '08:00',
+        isNight: true,
+        label: 'Noche',
+        turnoProgramadoStatus: 'noche',
+      });
+    });
+
+    it('detecta turno Día (X) en sucursal 08:00-20:00 como 08:00 a 20:00', () => {
+      const schedule = resolveProgrammedShiftSchedule(
+        { turno: 'X', status: 'programado', horario: { inicio: '08:00', termino: '20:00', cruzaMedianoche: false } },
+        { horario: { inicio: '08:00', termino: '20:00' } },
+      );
+      expect(schedule).toEqual({
+        inicio: '08:00',
+        termino: '20:00',
+        isNight: false,
+        label: 'Día',
+        turnoProgramadoStatus: 'dia',
+      });
+    });
+
+    it('detecta turno Noche (N) en sucursal 07:30-19:30 como 19:30 a 07:30', () => {
+      const schedule = resolveProgrammedShiftSchedule(
+        { turno: 'N', status: 'programado', horario: { inicio: '19:30', termino: '07:30', cruzaMedianoche: true } },
+        { horario: { inicio: '07:30', termino: '19:30' } },
+      );
+      expect(schedule.inicio).toBe('19:30');
+      expect(schedule.termino).toBe('07:30');
+      expect(schedule.isNight).toBe(true);
+    });
+  });
+
+  describe('validateShiftCheckInWindow', () => {
+    it('bloquea abrir turno Noche (20:00-08:00) a las 07:50 AM (caso real Francisco 06/12)', () => {
+      const schedule = resolveProgrammedShiftSchedule(
+        { turno: 'N', status: 'programado', horario: { inicio: '20:00', termino: '08:00', cruzaMedianoche: true } },
+        { horario: { inicio: '08:00', termino: '20:00' } },
+      );
+      const now0750 = new Date(2026, 11, 6, 7, 50, 0);
+      const res = validateShiftCheckInWindow('2026-12-06', schedule, now0750, 120, 'Francisco Javier Rojas');
+      expect(res.allowed).toBe(false);
+      expect(res.earliestTimeStr).toBe('18:00');
+      expect(res.reason).toContain('Francisco Javier Rojas');
+      expect(res.reason).toContain('Noche (20:00 a 08:00)');
+      expect(res.reason).toContain('18:00');
+    });
+
+    it('permite abrir turno Noche (20:00-08:00) dentro de las 2 horas previas (18:00 en adelante) y tarde (21:15)', () => {
+      const schedule = resolveProgrammedShiftSchedule(
+        { turno: 'N', status: 'programado' },
+        { horario: { inicio: '08:00', termino: '20:00' } },
+      );
+      expect(validateShiftCheckInWindow('2026-12-06', schedule, new Date(2026, 11, 6, 18, 0, 0)).allowed).toBe(true);
+      expect(validateShiftCheckInWindow('2026-12-06', schedule, new Date(2026, 11, 6, 19, 48, 0)).allowed).toBe(true);
+      expect(validateShiftCheckInWindow('2026-12-06', schedule, new Date(2026, 11, 6, 21, 15, 0)).allowed).toBe(true);
+    });
+
+    it('permite abrir turno Día (X, 08:00-20:00) desde las 06:00 y bloquea a las 00:30 AM', () => {
+      const schedule = resolveProgrammedShiftSchedule(
+        { turno: 'X', status: 'programado' },
+        { horario: { inicio: '08:00', termino: '20:00' } },
+      );
+      expect(validateShiftCheckInWindow('2026-12-06', schedule, new Date(2026, 11, 6, 0, 30, 0)).allowed).toBe(false);
+      expect(validateShiftCheckInWindow('2026-12-06', schedule, new Date(2026, 11, 6, 6, 0, 0)).allowed).toBe(true);
+      expect(validateShiftCheckInWindow('2026-12-06', schedule, new Date(2026, 11, 6, 7, 50, 0)).allowed).toBe(true);
+    });
   });
 });

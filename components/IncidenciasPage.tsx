@@ -323,6 +323,10 @@ const IncidenciasPage: React.FC<IncidenciasPageProps> = ({ onBack, activeLog, cu
   const handleConfirmarRegistro = async () => {
     if (submitting) return;
     if (!currentUser || !employee) return;
+    if (!activeLog) {
+      setSubmitError('Tu turno ya no está activo. Inicia un nuevo turno para registrar novedades.');
+      return;
+    }
     if (!formValido) return;
 
     setSubmitting(true);
