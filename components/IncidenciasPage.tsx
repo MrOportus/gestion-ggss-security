@@ -20,7 +20,9 @@ import {
   WifiOff,
   RefreshCw,
   CloudOff,
+  Search,
 } from 'lucide-react';
+import { normalizeText } from '../lib/textUtils';
 import { useAppStore } from '../store/useAppStore';
 import { SyncQueueService } from '../lib/SyncQueueService';
 import { captureAndCompressPhoto, blobToDataUrl } from '../lib/imageUtils';
@@ -96,7 +98,7 @@ const PRIORIDAD_CONFIG: Record<RegistroPrioridad, { label: string; color: string
 
 // ─── Tipos internos del componente ──────────────────────────────────────────
 
-type VistaInterna = 'lista' | 'formulario' | 'detalle';
+type VistaInterna = 'lista' | 'registros' | 'formulario' | 'detalle';
 
 interface FormState {
   tipoRegistro: RegistroTipo;
@@ -123,7 +125,11 @@ interface RegistroListItem {
   ubicacionInstalacion?: string;
 }
 
-const PAGE_SIZE = 50;
+const MAX_REGISTROS_RECIENTES = 50;
+const VENTANA_DIAS_REGISTROS = 7;
+const VENTANA_DIAS_MES = 30;
+const MAX_BUSQUEDA_SEMANA = 300;
+const MAX_BUSQUEDA_MES = 500;
 
 // ─── Componente Principal ───────────────────────────────────────────────────
 
@@ -144,9 +150,11 @@ const IncidenciasPage: React.FC<IncidenciasPageProps> = ({ onBack, activeLog, cu
   const [vista, setVista] = useState<VistaInterna>('lista');
   const [registros, setRegistros] = useState<RegistroListItem[]>([]);
   const [loadingRegistros, setLoadingRegistros] = useState(false);
-  const [hayMasRegistros, setHayMasRegistros] = useState(false);
-  const [lastDocSnapshot, setLastDocSnapshot] = useState<any>(null);
-  const [loadingMas, setLoadingMas] = useState(false);
+  const [busquedaRegistros, setBusquedaRegistros] = useState('');
+  const [alcanceBusqueda, setAlcanceBusqueda] = useState<'semana' | 'mes'>('semana');
+  const [registrosBusqueda, setRegistrosBusqueda] = useState<RegistroListItem[] | null>(null);
+  const [loadingBusqueda, setLoadingBusqueda] = useState(false);
+  const alcanceCargadoRef = useRef<'semana' | 'mes' | null>(null);
   const [registroDetalle, setRegistroDetalle] = useState<RegistroListItem | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
@@ -194,79 +202,112 @@ const IncidenciasPage: React.FC<IncidenciasPageProps> = ({ onBack, activeLog, cu
     };
   };
 
-  // ── Cargar primera página: registros de la misma sucursal ────────────────
+  // ── Helper compartido de consulta por ventana de días y tope ─────────────
+  const consultarRegistrosPorVentana = useCallback(async (dias: number, maxDocs: number): Promise<RegistroListItem[]> => {
+    if (!currentUser || !sucursalActiva) return [];
+    const cutoffIso = new Date(Date.now() - dias * 24 * 60 * 60 * 1000).toISOString();
+    const sucursalQueryVal =
+      typeof sucursalActiva === 'string' && !isNaN(Number(sucursalActiva))
+        ? Number(sucursalActiva)
+        : sucursalActiva;
+
+    const q = query(
+      collection(db, 'novedades'),
+      where('sucursalId', '==', sucursalQueryVal),
+      where('creadoEn', '>=', cutoffIso),
+      orderBy('creadoEn', 'desc'),
+      limit(maxDocs)
+    );
+    const snap = await getDocs(q);
+    const serverItems = snap.docs.map(parseDocToItem).filter(Boolean) as RegistroListItem[];
+    const serverIds = new Set(serverItems.map(item => item.id));
+
+    // Preservar registros pendientes locales (offline) de esta sucursal dentro de la ventana
+    const localPending = (useAppStore.getState().novedades || [])
+      .filter((n: any) => {
+        if (!n || serverIds.has(n.id)) return false;
+        if (String(n.sucursalId ?? n.siteId ?? '') !== String(sucursalActiva)) return false;
+        const ts = n.creadoEn || n.fechaHoraDispositivo || n.timestamp || '';
+        return !ts || ts >= cutoffIso;
+      })
+      .map(parseDocToItem)
+      .filter(Boolean) as RegistroListItem[];
+
+    return [...localPending, ...serverItems]
+      .sort((a, b) => String(b.fechaHoraDispositivo || '').localeCompare(String(a.fechaHoraDispositivo || '')))
+      .slice(0, maxDocs);
+  }, [currentUser, sucursalActiva]);
+
+  // ── Cargar registros recientes bajo demanda (últimos 7 días, tope silencioso de 50) ──
   const cargarRegistros = useCallback(async () => {
     if (!currentUser || !sucursalActiva) return;
     setLoadingRegistros(true);
     try {
-      // Pedir PAGE_SIZE + 1 para detectar si hay más páginas
-      const q = query(
-        collection(db, 'novedades'),
-        where('sucursalId', '==', sucursalActiva),
-        orderBy('creadoEn', 'desc'),
-        limit(PAGE_SIZE + 1)
-      );
-      const snap = await getDocs(q);
-      const docs = snap.docs;
-      const hayMas = docs.length > PAGE_SIZE;
-      const visibles = hayMas ? docs.slice(0, PAGE_SIZE) : docs;
-      const items = visibles.map(parseDocToItem).filter(Boolean) as RegistroListItem[];
-      setRegistros(items);
+      const merged = await consultarRegistrosPorVentana(VENTANA_DIAS_REGISTROS, MAX_REGISTROS_RECIENTES);
+      setRegistros(merged);
       setRegistroDetalle(prev => {
         if (!prev) return prev;
-        const updated = items.find(item => item.id === prev.id);
+        const updated = merged.find(item => item.id === prev.id);
         return updated || prev;
       });
-      setHayMasRegistros(hayMas);
-      setLastDocSnapshot(visibles.length > 0 ? visibles[visibles.length - 1] : null);
     } catch (err) {
       console.warn('[IncidenciasPage] Error cargando registros:', err);
     } finally {
       setLoadingRegistros(false);
     }
-  }, [currentUser, sucursalActiva]);
+  }, [currentUser, sucursalActiva, consultarRegistrosPorVentana]);
 
-  // ── Cargar página siguiente ──────────────────────────────────────────────
-  const cargarMasRegistros = async () => {
-    if (!currentUser || !sucursalActiva || !lastDocSnapshot || loadingMas) return;
-    setLoadingMas(true);
+  // ── Cargar universo ampliado para búsqueda (última semana o último mes) ──
+  const cargarUniversoBusqueda = useCallback(async (alcance: 'semana' | 'mes', force = false) => {
+    if (!currentUser || !sucursalActiva) return;
+    if (!force && alcanceCargadoRef.current === alcance && registrosBusqueda !== null) return;
+    setLoadingBusqueda(true);
     try {
-      const { startAfter } = await import('firebase/firestore');
-      const q = query(
-        collection(db, 'novedades'),
-        where('sucursalId', '==', sucursalActiva),
-        orderBy('creadoEn', 'desc'),
-        startAfter(lastDocSnapshot),
-        limit(PAGE_SIZE + 1)
-      );
-      const snap = await getDocs(q);
-      const docs = snap.docs;
-      const hayMas = docs.length > PAGE_SIZE;
-      const visibles = hayMas ? docs.slice(0, PAGE_SIZE) : docs;
-      const items = visibles.map(parseDocToItem).filter(Boolean) as RegistroListItem[];
-      setRegistros(prev => [...prev, ...items]);
-      setHayMasRegistros(hayMas);
-      setLastDocSnapshot(visibles.length > 0 ? visibles[visibles.length - 1] : null);
+      const dias = alcance === 'mes' ? VENTANA_DIAS_MES : VENTANA_DIAS_REGISTROS;
+      const maxDocs = alcance === 'mes' ? MAX_BUSQUEDA_MES : MAX_BUSQUEDA_SEMANA;
+      const items = await consultarRegistrosPorVentana(dias, maxDocs);
+      alcanceCargadoRef.current = alcance;
+      setRegistrosBusqueda(items);
     } catch (err) {
-      console.warn('[IncidenciasPage] Error cargando más registros:', err);
+      console.warn('[IncidenciasPage] Error cargando búsqueda de registros:', err);
     } finally {
-      setLoadingMas(false);
+      setLoadingBusqueda(false);
     }
+  }, [currentUser, sucursalActiva, registrosBusqueda, consultarRegistrosPorVentana]);
+
+  const handleAbrirRegistros = () => {
+    setBusquedaRegistros('');
+    setAlcanceBusqueda('semana');
+    setRegistrosBusqueda(null);
+    alcanceCargadoRef.current = null;
+    setVista('registros');
+    void cargarRegistros();
   };
 
+  // Si hay búsqueda activa en la vista de registros, cargar el alcance elegido (semana o mes)
   useEffect(() => {
-    cargarRegistros();
-  }, [cargarRegistros]);
+    if (vista !== 'registros') return;
+    const term = busquedaRegistros.trim();
+    if (!term) return;
+    const timer = setTimeout(() => {
+      void cargarUniversoBusqueda(alcanceBusqueda);
+    }, 250);
+    return () => clearTimeout(timer);
+  }, [vista, busquedaRegistros, alcanceBusqueda, cargarUniversoBusqueda]);
 
-  // Actualizar contador de pendientes y refrescar registros al finalizar sincronización
+  // Actualizar contador de pendientes y refrescar solo si el guardia está viendo registros
   useEffect(() => {
     SyncQueueService.getPendingCount(currentUser?.uid).then(setPendingCount).catch(() => {});
     const wasSyncing = prevIsSyncingRef.current;
     prevIsSyncingRef.current = isSyncing;
-    if (wasSyncing && !isSyncing && connected) {
-      cargarRegistros();
+    if (wasSyncing && !isSyncing && connected && vista === 'registros') {
+      alcanceCargadoRef.current = null;
+      void cargarRegistros();
+      if (busquedaRegistros.trim()) {
+        void cargarUniversoBusqueda(alcanceBusqueda, true);
+      }
     }
-  }, [isSyncing, currentUser, connected, cargarRegistros]);
+  }, [isSyncing, currentUser, connected, vista, busquedaRegistros, alcanceBusqueda, cargarRegistros, cargarUniversoBusqueda]);
 
   // ── Resetear prioridad según tipo (eliminado porque siempre es novedad) ──
 
@@ -396,9 +437,7 @@ const IncidenciasPage: React.FC<IncidenciasPageProps> = ({ onBack, activeLog, cu
           };
         });
         setVista('lista');
-        // Refrescar lista desde Firestore solo si hay red; si no, la lista local ya tiene el item
-        if (connected) cargarRegistros();
-        // Actualizar contador de pendientes
+        // Actualizar contador de pendientes (los registros se cargan bajo demanda al abrir "Ver registros")
         SyncQueueService.getPendingCount(currentUser?.uid).then(setPendingCount).catch(() => {});
       }, 1500);
 
@@ -498,7 +537,7 @@ const IncidenciasPage: React.FC<IncidenciasPageProps> = ({ onBack, activeLog, cu
       <>
       <div className="flex flex-col min-h-screen bg-slate-50">
         <div className="bg-white p-4 flex items-center gap-4 sticky top-0 z-30 shadow-sm border-b">
-          <button onClick={() => setVista('lista')} className="p-2 text-slate-500 hover:bg-slate-100 rounded-xl transition-all">
+          <button onClick={() => setVista('registros')} className="p-2 text-slate-500 hover:bg-slate-100 rounded-xl transition-all">
             <ArrowLeft size={24} />
           </button>
           <div className="flex-1">
@@ -873,7 +912,290 @@ const IncidenciasPage: React.FC<IncidenciasPageProps> = ({ onBack, activeLog, cu
     return null;
   }
 
-  // ─── RENDER: Lista principal (Libro de Novedades de la Sucursal) ─────────
+  // ─── RENDER: Vista dedicada de Registros recientes de la sucursal ────────
+  if (vista === 'registros') {
+    const terminoBusqueda = busquedaRegistros.trim();
+    const busquedaActiva = terminoBusqueda.length > 0;
+    const baseLista =
+      busquedaActiva && registrosBusqueda !== null && alcanceCargadoRef.current === alcanceBusqueda
+        ? registrosBusqueda
+        : registros;
+    const terminoNorm = normalizeText(terminoBusqueda);
+    const registrosVisibles = busquedaActiva
+      ? baseLista.filter((reg) => {
+          const catLabel = CATEGORIAS.find(c => c.value === reg.categoria)?.label || reg.categoria;
+          return (
+            normalizeText(reg.autorNombre || '').includes(terminoNorm) ||
+            normalizeText(reg.descripcion || '').includes(terminoNorm) ||
+            normalizeText(catLabel || '').includes(terminoNorm) ||
+            normalizeText(reg.ubicacionInstalacion || '').includes(terminoNorm)
+          );
+        })
+      : registros;
+    const estaCargandoLista = loadingRegistros || (busquedaActiva && loadingBusqueda);
+
+    return (
+      <div className="flex flex-col min-h-screen bg-slate-50">
+        {!connected && (
+          <div className="bg-slate-800 text-amber-400 px-4 py-2 flex items-center justify-center gap-2 text-xs font-black uppercase tracking-widest sticky top-0 z-50">
+            <WifiOff size={13} />
+            Modo Offline — Mostrando información disponible
+          </div>
+        )}
+        <div className="bg-white p-4 flex items-center gap-4 sticky top-0 z-30 shadow-sm border-b">
+          <button
+            onClick={() => setVista('lista')}
+            className="p-2 text-slate-500 hover:bg-slate-100 rounded-xl transition-all"
+          >
+            <ArrowLeft size={24} />
+          </button>
+          <div className="flex-1 min-w-0">
+            <h2 className="font-black text-slate-800 tracking-tight text-lg leading-tight">Registros de la sucursal</h2>
+            <p className="text-[10px] text-slate-400 font-bold uppercase tracking-widest truncate">
+              {activeLog?.siteName || currentSite?.name || 'Mi sucursal'}
+            </p>
+          </div>
+          <button
+            onClick={() => {
+              alcanceCargadoRef.current = null;
+              void cargarRegistros();
+              if (busquedaActiva) {
+                void cargarUniversoBusqueda(alcanceBusqueda, true);
+              }
+            }}
+            disabled={estaCargandoLista}
+            title="Actualizar registros"
+            className="p-2 text-slate-400 hover:text-blue-600 hover:bg-slate-100 rounded-xl transition-all shrink-0"
+          >
+            <RefreshCw size={18} className={estaCargandoLista ? 'animate-spin text-blue-500' : ''} />
+          </button>
+        </div>
+
+        {/* Buscador por nombre o texto + selector de rango al buscar */}
+        <div className="px-4 pt-3 space-y-2">
+          <div className="relative">
+            <Search size={16} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none" />
+            <input
+              type="text"
+              value={busquedaRegistros}
+              onChange={(e) => {
+                const val = e.target.value;
+                setBusquedaRegistros(val);
+                if (!val.trim()) {
+                  setAlcanceBusqueda('semana');
+                }
+              }}
+              placeholder="Buscar por nombre o palabra clave..."
+              className="w-full pl-10 pr-10 py-3 bg-white border border-slate-200 rounded-2xl text-sm font-medium text-slate-800 placeholder:text-slate-400 shadow-sm focus:border-blue-500 focus:ring-2 focus:ring-blue-100 outline-none transition-all"
+            />
+            {busquedaRegistros && (
+              <button
+                type="button"
+                onClick={() => {
+                  setBusquedaRegistros('');
+                  setAlcanceBusqueda('semana');
+                }}
+                aria-label="Limpiar búsqueda"
+                className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1.5 text-slate-400 hover:text-slate-600 rounded-lg"
+              >
+                <X size={16} />
+              </button>
+            )}
+          </div>
+
+          {busquedaActiva && (
+            <div className="flex items-center gap-2 animate-in fade-in duration-150">
+              <button
+                type="button"
+                onClick={() => setAlcanceBusqueda('semana')}
+                className={`flex-1 py-2 px-3 rounded-xl text-xs font-black tracking-wide transition-all border ${
+                  alcanceBusqueda === 'semana'
+                    ? 'bg-blue-600 text-white border-blue-600 shadow-sm'
+                    : 'bg-white text-slate-600 border-slate-200 hover:border-blue-300'
+                }`}
+              >
+                Última semana
+              </button>
+              <button
+                type="button"
+                onClick={() => setAlcanceBusqueda('mes')}
+                className={`flex-1 py-2 px-3 rounded-xl text-xs font-black tracking-wide transition-all border ${
+                  alcanceBusqueda === 'mes'
+                    ? 'bg-blue-600 text-white border-blue-600 shadow-sm'
+                    : 'bg-white text-slate-600 border-slate-200 hover:border-blue-300'
+                }`}
+              >
+                Último mes
+              </button>
+            </div>
+          )}
+        </div>
+
+        <div className="px-4 pb-28 space-y-3 mt-3">
+          {estaCargandoLista && (
+            <div className="flex items-center justify-center py-14">
+              <Loader2 size={32} className="text-blue-500 animate-spin" />
+            </div>
+          )}
+
+          {!estaCargandoLista && registrosVisibles.length === 0 && (
+            <div className="bg-white rounded-[2rem] p-10 border border-slate-100 text-center space-y-4 shadow-sm mt-2">
+              <div className="w-16 h-16 bg-slate-100 rounded-2xl flex items-center justify-center mx-auto">
+                <FileText size={32} className="text-slate-400" />
+              </div>
+              <div>
+                <p className="font-black text-slate-600 text-base">
+                  {busquedaActiva ? 'Sin coincidencias' : 'Sin registros recientes'}
+                </p>
+                <p className="font-medium text-slate-400 text-sm mt-1 leading-relaxed">
+                  {busquedaActiva
+                    ? `No se encontraron registros para "${terminoBusqueda}" en ${alcanceBusqueda === 'mes' ? 'el último mes' : 'la última semana'}.`
+                    : 'No hay novedades registradas recientemente en esta sucursal.'}
+                </p>
+                {busquedaActiva && alcanceBusqueda === 'semana' && (
+                  <button
+                    type="button"
+                    onClick={() => setAlcanceBusqueda('mes')}
+                    className="mt-4 px-4 py-2 bg-blue-50 hover:bg-blue-100 text-blue-700 rounded-xl text-xs font-black uppercase tracking-wider transition-all"
+                  >
+                    Buscar en el último mes
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
+
+          {!estaCargandoLista && registrosVisibles.map(reg => {
+            const prio = PRIORIDAD_CONFIG[reg.prioridad];
+            const catLabel = CATEGORIAS.find(c => c.value === reg.categoria)?.label || reg.categoria;
+            const catIcon = CATEGORIAS.find(c => c.value === reg.categoria)?.icon || '📝';
+            const esPropio = reg.autorUid === currentUser?.uid;
+            const fechaHora = reg.fechaHoraDispositivo ? new Date(reg.fechaHoraDispositivo) : null;
+            const diaSemanaRaw = fechaHora
+              ? fechaHora.toLocaleDateString('es-CL', { weekday: 'long' })
+              : '';
+            const diaSemana = diaSemanaRaw
+              ? diaSemanaRaw.charAt(0).toUpperCase() + diaSemanaRaw.slice(1)
+              : '';
+            const horaCorta = fechaHora
+              ? fechaHora.toLocaleTimeString('es-CL', { hour: '2-digit', minute: '2-digit', hour12: false })
+              : '';
+            const fechaCorta = fechaHora
+              ? `${fechaHora.getDate()}/${fechaHora.getMonth() + 1}`
+              : '';
+            const tieneFotos = Array.isArray(reg.evidencias) && reg.evidencias.length > 0;
+
+            return (
+              <button
+                key={reg.id}
+                type="button"
+                onClick={() => { setRegistroDetalle(reg); setVista('detalle'); }}
+                className={`w-full rounded-2xl p-4 text-left transition-all active:scale-[0.99] shadow-sm hover:shadow-md ${
+                  esPropio
+                    ? 'bg-blue-50/70 border-2 border-blue-200'
+                    : 'bg-white border border-slate-200/80'
+                }`}
+              >
+                {/* Fila 1: Autor arriba izquierda + Día de la semana arriba derecha */}
+                <div className="flex items-center justify-between gap-2">
+                  <span className={`text-[11px] font-black px-2.5 py-0.5 rounded-full uppercase tracking-wide truncate max-w-[70%] ${
+                    esPropio
+                      ? 'bg-blue-600 text-white'
+                      : reg.estado === 'en_revision'
+                        ? 'bg-yellow-50 text-yellow-700 border border-yellow-200'
+                        : reg.estado === 'resuelta'
+                          ? 'bg-slate-100 text-slate-600 border border-slate-200'
+                          : 'bg-emerald-50 text-emerald-700 border border-emerald-100'
+                  }`}>
+                    {esPropio ? `Tú · ${reg.autorNombre}` : reg.autorNombre}
+                  </span>
+                  {diaSemana && (
+                    <span className="text-xs font-extrabold text-slate-700 shrink-0">
+                      {diaSemana}
+                    </span>
+                  )}
+                </div>
+
+                {/* Fila 2: Tipo + Prioridad a la izquierda | Reloj + Hora + Fecha a la derecha */}
+                <div className="flex items-center justify-between gap-2 mt-2">
+                  <div className="flex items-center gap-1.5 flex-wrap min-w-0">
+                    <span className={`px-2 py-0.5 rounded-full text-[10px] font-black uppercase tracking-wider shrink-0 ${
+                      reg.tipoRegistro === 'incidencia' ? 'bg-red-100 text-red-700' : 'bg-blue-100 text-blue-700'
+                    }`}>
+                      {reg.tipoRegistro}
+                    </span>
+                    <span className={`px-2 py-0.5 rounded-full text-[10px] font-black uppercase tracking-wider shrink-0 ${prio.bg} ${prio.color}`}>
+                      {prio.label}
+                    </span>
+                    {(reg as any)._pendingSync && (
+                      <span className="px-2 py-0.5 rounded-full text-[10px] font-black uppercase tracking-wider bg-amber-100 text-amber-700 shrink-0 flex items-center gap-0.5">
+                        <CloudOff size={10} /> pendiente
+                      </span>
+                    )}
+                  </div>
+                  {fechaHora && (
+                    <div className="shrink-0 flex items-center gap-1 text-slate-500">
+                      <Clock size={12} className="text-slate-400" />
+                      <span className="text-xs font-black text-slate-600 tabular-nums">{horaCorta}</span>
+                      <span className="text-xs font-bold text-slate-400">{fechaCorta}</span>
+                    </div>
+                  )}
+                </div>
+
+                {/* Fila 3: Categoría (+ ubicación si existe) */}
+                <div className="flex items-center flex-wrap gap-x-2 gap-y-1 mt-2.5 pt-2 border-t border-slate-100">
+                  <div className="flex items-center gap-1.5">
+                    <span className="text-base leading-none">{catIcon}</span>
+                    <span className="text-sm font-black text-slate-800">{catLabel}</span>
+                  </div>
+                  {reg.ubicacionInstalacion && (
+                    <span className="text-[11px] font-semibold text-slate-500 flex items-center gap-0.5 bg-slate-100 px-2 py-0.5 rounded-full">
+                      <MapPin size={10} className="text-slate-400" />
+                      {reg.ubicacionInstalacion}
+                    </span>
+                  )}
+                </div>
+
+                {/* Fila 4: Descripción completa visible sin necesidad de cliquear */}
+                <p className="mt-1.5 text-sm text-slate-700 font-medium leading-relaxed whitespace-pre-wrap break-words">
+                  {reg.descripcion}
+                </p>
+
+                {/* Fila 5: Miniaturas de fotos (si adjuntó evidencias) */}
+                {tieneFotos && (
+                  <div className="mt-2.5 pt-2 border-t border-slate-100 flex items-center gap-2">
+                    <div className="flex items-center gap-1.5">
+                      {reg.evidencias!.slice(0, 3).map((url, idx) => (
+                        <img
+                          key={idx}
+                          src={url}
+                          alt={`Evidencia ${idx + 1}`}
+                          loading="lazy"
+                          className="w-11 h-11 rounded-lg object-cover border border-slate-200 bg-slate-100"
+                        />
+                      ))}
+                    </div>
+                    <span className="text-[11px] font-bold text-blue-600 flex items-center gap-1 ml-auto">
+                      <Image size={13} />
+                      {reg.evidencias!.length} foto{reg.evidencias!.length !== 1 ? 's' : ''}
+                    </span>
+                  </div>
+                )}
+              </button>
+            );
+          })}
+
+          {!estaCargandoLista && registrosVisibles.length > 0 && (
+            <p className="text-center text-[10px] text-slate-300 font-bold uppercase tracking-widest pt-4 pb-2">
+              Libro de Novedades — {activeLog?.siteName || currentSite?.name || 'Sucursal'}
+            </p>
+          )}
+        </div>
+      </div>
+    );
+  }
+
+  // ─── RENDER: Pantalla principal ligera (Libro de Novedades) ──────────────
   return (
     <div className="flex flex-col min-h-screen bg-slate-50">
       {/* Banner Offline */}
@@ -900,20 +1222,11 @@ const IncidenciasPage: React.FC<IncidenciasPageProps> = ({ onBack, activeLog, cu
             {activeLog?.siteName || currentSite?.name || 'Mi sucursal'}
           </p>
         </div>
-        <div className="flex items-center gap-1">
-          {pendingCount > 0 && (
-            <span className="px-2 py-0.5 bg-amber-100 text-amber-700 rounded-full text-[9px] font-black uppercase tracking-widest">
-              {pendingCount} pendiente{pendingCount !== 1 ? 's' : ''}
-            </span>
-          )}
-          <button
-            onClick={cargarRegistros}
-            disabled={loadingRegistros}
-            className="p-2 text-slate-400 hover:bg-slate-100 rounded-xl transition-all shrink-0"
-          >
-            <Activity size={18} className={loadingRegistros ? 'animate-spin text-blue-500' : ''} />
-          </button>
-        </div>
+        {pendingCount > 0 && (
+          <span className="px-2.5 py-1 bg-amber-100 text-amber-700 rounded-full text-[9px] font-black uppercase tracking-widest shrink-0">
+            {pendingCount} pendiente{pendingCount !== 1 ? 's' : ''}
+          </span>
+        )}
       </div>
 
       {/* Banner informativo de la sucursal */}
@@ -925,14 +1238,10 @@ const IncidenciasPage: React.FC<IncidenciasPageProps> = ({ onBack, activeLog, cu
           <p className="text-[10px] font-black text-blue-200 uppercase tracking-widest">Sucursal activa — registros compartidos</p>
           <p className="font-black text-white text-sm truncate">{activeLog?.siteName || currentSite?.name || 'Sin asignación'}</p>
         </div>
-        <div className="shrink-0 text-right">
-          <p className="text-[10px] font-black text-blue-200 uppercase tracking-widest">Total</p>
-          <p className="font-black text-white text-lg">{registros.length}</p>
-        </div>
       </div>
 
-      {/* Botón principal */}
-      <div className="px-4 mt-3">
+      {/* Acciones principales */}
+      <div className="px-4 mt-3 space-y-3">
         <button
           onClick={handleNuevoRegistro}
           className="w-full py-5 bg-amber-500 hover:bg-amber-600 text-white rounded-[2rem] shadow-xl shadow-amber-200 flex items-center justify-center gap-3 transition-all active:scale-95 border-b-8 border-amber-700 relative overflow-hidden"
@@ -941,143 +1250,36 @@ const IncidenciasPage: React.FC<IncidenciasPageProps> = ({ onBack, activeLog, cu
           <Plus size={26} />
           <span className="text-lg font-black tracking-wider uppercase">Registrar novedad</span>
         </button>
+
+        <button
+          onClick={handleAbrirRegistros}
+          className="w-full py-4 px-5 bg-white hover:bg-slate-50 text-slate-800 rounded-[1.5rem] border-2 border-slate-200 hover:border-blue-300 shadow-sm flex items-center justify-between gap-3 transition-all active:scale-[0.98]"
+        >
+          <div className="flex items-center gap-3">
+            <div className="w-10 h-10 bg-blue-50 text-blue-600 rounded-xl flex items-center justify-center shrink-0">
+              <BookOpen size={20} />
+            </div>
+            <div className="text-left">
+              <p className="text-sm font-black tracking-wide uppercase text-slate-800">Ver registros</p>
+              <p className="text-[11px] font-medium text-slate-400">Consultar novedades de la sucursal</p>
+            </div>
+          </div>
+          <ChevronRight size={20} className="text-slate-400 shrink-0" />
+        </button>
       </div>
 
       {/* SECCIÓN: Novedades Pendientes */}
-      {currentUser && employee && sucursalActiva && (
-        <NovedadesPendientes
-          sucursalId={sucursalActiva}
-          sucursalNombre={activeLog?.siteName || currentSite?.name}
-          usuario={{
-            uid: currentUser.uid,
-            nombre: `${employee.firstName} ${employee.lastNamePaterno}`,
-            rol: currentUser.role || 'worker',
-          }}
-        />
-      )}
-
-      {/* Lista de registros */}
-      <div className="px-4 pb-28 space-y-1.5 mt-4">
-        <div className="flex items-center justify-between px-1 mb-1">
-          <p className="text-[10px] font-black text-slate-400 uppercase tracking-widest">
-            Registros de la sucursal
-          </p>
-          {registros.length > 0 && (
-            <p className="text-[10px] font-bold text-slate-400">{registros.length} mostrados</p>
-          )}
-        </div>
-
-        {loadingRegistros && (
-          <div className="flex items-center justify-center py-12">
-            <Loader2 size={32} className="text-blue-500 animate-spin" />
-          </div>
-        )}
-
-        {!loadingRegistros && registros.length === 0 && (
-          <div className="bg-white rounded-[2rem] p-10 border border-slate-100 text-center space-y-4 shadow-sm mt-2">
-            <div className="w-16 h-16 bg-slate-100 rounded-2xl flex items-center justify-center mx-auto">
-              <FileText size={32} className="text-slate-400" />
-            </div>
-            <div>
-              <p className="font-black text-slate-600 text-base">Sin registros</p>
-              <p className="font-medium text-slate-400 text-sm mt-1 leading-relaxed">
-                Aún no hay novedades ni incidencias registradas para esta sucursal.
-              </p>
-            </div>
-          </div>
-        )}
-
-        {!loadingRegistros && registros.map(reg => {
-          const prio = PRIORIDAD_CONFIG[reg.prioridad];
-          const catLabel = CATEGORIAS.find(c => c.value === reg.categoria)?.label || reg.categoria;
-          const catIcon = CATEGORIAS.find(c => c.value === reg.categoria)?.icon || '📝';
-          const esPropio = reg.autorUid === currentUser?.uid;
-          const fechaHora = reg.fechaHoraDispositivo ? new Date(reg.fechaHoraDispositivo) : null;
-
-          return (
-            <button
-              key={reg.id}
-              onClick={() => { setRegistroDetalle(reg); setVista('detalle'); }}
-              className={`w-full rounded-xl px-3 py-2 text-left transition-all active:scale-[0.98] shadow-sm hover:shadow-md ${
-                esPropio
-                  ? 'bg-blue-50 border-2 border-blue-100'
-                  : 'bg-white border border-slate-100'
-              }`}
-            >
-              {/* Fila 1: tipo + prioridad + (mi registro) + hora */}
-              <div className="flex items-center justify-between gap-1.5">
-                <div className="flex items-center gap-1 min-w-0 overflow-hidden">
-                  <span className={`px-2 py-0.5 rounded-full text-[9px] font-black uppercase tracking-widest shrink-0 ${
-                    reg.tipoRegistro === 'incidencia' ? 'bg-red-100 text-red-700' : 'bg-blue-100 text-blue-700'
-                  }`}>
-                    {reg.tipoRegistro}
-                  </span>
-                  <span className={`px-2 py-0.5 rounded-full text-[9px] font-black uppercase tracking-widest shrink-0 ${prio.bg} ${prio.color}`}>
-                    {prio.label}
-                  </span>
-                  {esPropio && (
-                    <span className="px-2 py-0.5 rounded-full text-[9px] font-black uppercase tracking-widest bg-blue-600 text-white shrink-0">
-                      Mi registro
-                    </span>
-                  )}
-                  {(reg as any)._pendingSync && (
-                    <span className="px-2 py-0.5 rounded-full text-[9px] font-black uppercase tracking-widest bg-amber-100 text-amber-700 shrink-0 flex items-center gap-0.5">
-                      <CloudOff size={9} /> pendiente
-                    </span>
-                  )}
-                </div>
-                {fechaHora && (
-                  <div className="shrink-0 flex items-center gap-1 text-slate-400">
-                    <Clock size={10} />
-                    <span className="text-[9px] font-black">
-                      {fechaHora.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
-                    </span>
-                    <span className="text-[9px] font-bold text-slate-300">
-                      {fechaHora.toLocaleDateString([], { day: '2-digit', month: '2-digit' })}
-                    </span>
-                  </div>
-                )}
-              </div>
-
-              {/* Fila 2: icono + categoría · descripción — autor */}
-              <div className="flex items-center gap-2 mt-1.5 min-w-0">
-                <span className="text-base shrink-0">{catIcon}</span>
-                <span className="text-sm font-black text-slate-700 shrink-0">{catLabel}</span>
-                <span className="text-sm text-slate-300 shrink-0">·</span>
-                <span className="text-sm text-slate-700 font-medium truncate flex-1">{reg.descripcion}</span>
-                <span className={`text-[10px] font-black px-2 py-0.5 rounded-full uppercase shrink-0 ${
-                  reg.estado === 'registrada' ? 'bg-emerald-50 text-emerald-600' :
-                  reg.estado === 'en_revision' ? 'bg-yellow-50 text-yellow-600' :
-                  reg.estado === 'resuelta' ? 'bg-slate-100 text-slate-500' :
-                  'bg-orange-50 text-orange-600'
-                }`}>
-                  {esPropio ? 'Tú' : reg.autorNombre}
-                </span>
-              </div>
-            </button>
-          );
-        })}
-
-        {/* Botón "Cargar más" */}
-        {hayMasRegistros && !loadingRegistros && (
-          <button
-            onClick={cargarMasRegistros}
-            disabled={loadingMas}
-            className="w-full py-4 bg-white border-2 border-slate-200 rounded-2xl text-slate-600 font-black text-sm uppercase tracking-widest flex items-center justify-center gap-2 active:scale-95 transition-all disabled:opacity-50 hover:border-blue-300 hover:text-blue-600 mt-2"
-          >
-            {loadingMas ? (
-              <><Loader2 size={18} className="animate-spin" /> Cargando...</>
-            ) : (
-              <><ChevronRight size={18} className="rotate-90" /> Cargar más registros</>
-            )}
-          </button>
-        )}
-
-        {/* Aviso de pie */}
-        {registros.length > 0 && (
-          <p className="text-center text-[10px] text-slate-300 font-bold uppercase tracking-widest pt-4 pb-2">
-            Libro de Novedades — {activeLog?.siteName || currentSite?.name || 'Sucursal'}
-          </p>
+      <div className="pb-24">
+        {currentUser && employee && sucursalActiva && (
+          <NovedadesPendientes
+            sucursalId={sucursalActiva}
+            sucursalNombre={activeLog?.siteName || currentSite?.name}
+            usuario={{
+              uid: currentUser.uid,
+              nombre: `${employee.firstName} ${employee.lastNamePaterno}`,
+              rol: currentUser.role || 'worker',
+            }}
+          />
         )}
       </div>
     </div>
