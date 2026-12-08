@@ -200,6 +200,7 @@ const WorkerAttendance: React.FC = () => {
   // ── SUCURSAL ASIGNADA DEL DÍA (tiempo real) ─────────────────────────
   const [assignedSiteId, setAssignedSiteId] = useState<string | null>(null);
   const [assignedSiteName, setAssignedSiteName] = useState<string | null>(null);
+  const [assignedShiftDoc, setAssignedShiftDoc] = useState<any | null>(null);
 
   useEffect(() => {
     if (!employee) return;
@@ -221,6 +222,7 @@ const WorkerAttendance: React.FC = () => {
     const unsubscribe = onSnapshot(q, (snap) => {
       if (!snap.empty) {
         const data = snap.docs[0].data();
+        setAssignedShiftDoc(data);
         // siteId puede ser number o string según el origen
         const rawSiteId = data.siteId != null ? String(data.siteId) : null;
         setAssignedSiteId(rawSiteId);
@@ -231,6 +233,7 @@ const WorkerAttendance: React.FC = () => {
           setAssignedSiteName(null);
         }
       } else {
+        setAssignedShiftDoc(null);
         setAssignedSiteId(null);
         setAssignedSiteName(null);
       }
@@ -1102,21 +1105,32 @@ const WorkerAttendance: React.FC = () => {
     ? `${employee.firstName || ''} ${(employee.lastNamePaterno || '').charAt(0).toUpperCase()}.`.trim()
     : '';
 
-  // Horario del turno activo (calculado dinámicamente según el turno real y la sucursal asignada)
+  // Horario del turno activo o programado hoy (calculado dinámicamente según Día/Noche y la sucursal asignada)
   const activeShiftSchedule = React.useMemo(() => {
     const hasSavedTimes = Boolean(activeLog?.turnoProgramadoInicio && activeLog?.turnoProgramadoTermino);
     const savedStatus = String(activeLog?.turnoProgramadoStatus || '').toLowerCase();
     const savedCrossesMidnight =
       hasSavedTimes && activeLog!.turnoProgramadoTermino! < activeLog!.turnoProgramadoInicio!;
-    const isNight = savedStatus === 'noche' || savedCrossesMidnight;
 
     if (hasSavedTimes && (savedStatus === 'noche' || savedStatus === 'dia' || savedCrossesMidnight)) {
       return {
         inicio: activeLog!.turnoProgramadoInicio!,
         termino: activeLog!.turnoProgramadoTermino!,
+        isNight: savedStatus === 'noche' || savedCrossesMidnight,
       };
     }
 
+    // Si existe programación del día en tiempo real (incluso para turnos iniciados antes de v6.1.12), usar su horario real (N/X)
+    if (assignedShiftDoc && assignedShiftDoc.status !== 'descanso' && String(assignedShiftDoc.turno || '').toUpperCase() !== 'D') {
+      const resolved = resolveProgrammedShiftSchedule(assignedShiftDoc, currentSite);
+      return {
+        inicio: resolved.inicio,
+        termino: resolved.termino,
+        isNight: resolved.isNight,
+      };
+    }
+
+    const isNight = savedStatus === 'noche' || savedCrossesMidnight;
     const siteInicio = currentSite?.horario?.inicio || DEFAULT_SITE_HORARIO.inicio;
     const siteTermino = currentSite?.horario?.termino || DEFAULT_SITE_HORARIO.termino;
 
@@ -1124,6 +1138,7 @@ const WorkerAttendance: React.FC = () => {
       return {
         inicio: isNight ? siteTermino : siteInicio,
         termino: isNight ? siteInicio : siteTermino,
+        isNight,
       };
     }
 
@@ -1131,20 +1146,22 @@ const WorkerAttendance: React.FC = () => {
       return {
         inicio: activeLog!.turnoProgramadoInicio!,
         termino: activeLog!.turnoProgramadoTermino!,
+        isNight,
       };
     }
 
     return {
       inicio: isNight ? siteTermino : siteInicio,
       termino: isNight ? siteInicio : siteTermino,
+      isNight,
     };
-  }, [currentSite, activeLog]);
+  }, [currentSite, activeLog, assignedShiftDoc]);
 
   return (
     <div className="min-h-screen bg-slate-50 flex flex-col font-sans">
 
       {/* ══ HEADER SECTION ══════════════════════════════════════════════ */}
-      {step !== 'settings' && (
+      {step !== 'settings' && step !== 'my_fixed_shifts' && (
         <div className={`bg-gradient-to-br from-blue-700 to-blue-900 text-white relative overflow-hidden transition-all duration-200 ease-out will-change-transform transform-gpu shadow-2xl ${step === 'rounds' || step === 'market' ? 'p-3 rounded-b-[1.5rem]' : 'p-6 pb-12 rounded-b-[3rem]'}`}>
           <div className="absolute top-0 right-0 w-32 h-32 bg-white/5 rounded-full -mr-16 -mt-16 blur-2xl pointer-events-none"></div>
           <div className="absolute bottom-0 left-0 w-24 h-24 bg-blue-400/10 rounded-full -ml-12 -mb-12 blur-xl pointer-events-none"></div>
@@ -1190,7 +1207,7 @@ const WorkerAttendance: React.FC = () => {
                 {currentSite && (
                   <span className="text-[10px] font-bold text-blue-200 bg-white/10 px-2 py-0.5 rounded-full flex items-center gap-1 shrink-0">
                     <Clock size={10} className="text-blue-300" />
-                    {currentSite.horario ? `${currentSite.horario.inicio} - ${currentSite.horario.termino}` : `${DEFAULT_SITE_HORARIO.inicio} - ${DEFAULT_SITE_HORARIO.termino}`}
+                    {`${activeShiftSchedule.inicio} - ${activeShiftSchedule.termino}`}
                   </span>
                 )}
               </div>
@@ -1213,7 +1230,7 @@ const WorkerAttendance: React.FC = () => {
       )}
 
       {/* ══ MAIN ACTION AREA ════════════════════════════════════════════ */}
-      <div className={`flex-1 transition-all duration-200 ease-out will-change-transform ${step === 'rounds' || step === 'market' ? 'mt-2' : (step === 'settings' ? 'mt-0' : '-mt-6')} px-6 relative z-20 overflow-y-auto pb-10`}>
+      <div className={`flex-1 transition-all duration-200 ease-out will-change-transform ${step === 'rounds' || step === 'market' ? 'mt-2' : (step === 'settings' || step === 'my_fixed_shifts' ? 'mt-0' : '-mt-6')} px-6 relative z-20 overflow-y-auto pb-10`}>
 
         {step === 'status' && (
           <div className="space-y-6 animate-in fade-in slide-in-from-bottom-5 duration-500 h-full flex flex-col items-center justify-center min-h-[400px] w-full">
@@ -1454,15 +1471,22 @@ const WorkerAttendance: React.FC = () => {
         )}
 
         {step === 'my_fixed_shifts' && (
-          <div className="bg-slate-50 min-h-screen pb-20 -mx-6">
-            <div className="bg-white p-4 flex items-center gap-4 sticky top-0 z-30 shadow-sm border-b mb-4">
+          <div className="bg-slate-50 min-h-screen pb-16 -mx-6">
+            <div className="bg-white px-4 py-3 flex items-center gap-3 sticky top-0 z-30 shadow-sm border-b">
               <button
                 onClick={() => setStep('status')}
                 className="p-2 text-slate-500 hover:bg-slate-100 rounded-xl transition-all"
               >
-                <ArrowLeft size={24} />
+                <ArrowLeft size={22} />
               </button>
-              <h2 className="font-black text-slate-800 tracking-tight text-lg">Mis Turnos Fijos</h2>
+              <div className="min-w-0">
+                <h2 className="font-black text-slate-800 tracking-tight text-lg leading-tight">Mis Turnos Fijos</h2>
+                {currentSite?.name && (
+                  <p className="text-[10px] text-slate-400 font-bold uppercase tracking-widest truncate">
+                    {currentSite.name}
+                  </p>
+                )}
+              </div>
             </div>
             <MyFixedShifts />
           </div>
