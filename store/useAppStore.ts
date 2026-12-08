@@ -191,6 +191,7 @@ interface AppState {
   fetchDigitalDocuments: () => Promise<void>;
   addDigitalDocument: (doc: Omit<DigitalDocument, 'id' | 'createdAt' | 'status'>) => Promise<string>;
   signDigitalDocument: (id: string, signedUrl: string, metadata: DigitalDocument['metadata'], signedStoragePath?: string) => Promise<void>;
+  markDigitalDocumentsDownloaded: (ids: string[]) => Promise<void>;
   deleteDigitalDocument: (id: string) => Promise<void>;
   unsubDigitalDocuments: () => void;
   // Vacation Actions
@@ -2554,6 +2555,11 @@ export const useAppStore = create<AppState>()(
           status: 'pending',
           createdAt: new Date().toISOString(),
         };
+        Object.keys(newDoc).forEach((k) => {
+          if ((newDoc as any)[k] === undefined) {
+            delete (newDoc as any)[k];
+          }
+        });
         try {
           await setDoc(doc(db, "documents", id), newDoc);
           return id;
@@ -2619,6 +2625,40 @@ export const useAppStore = create<AppState>()(
             console.warn("Advertencia sincronizando contrato firmado:", syncContractErr);
           }
         } catch (error) { console.error("Error signing digital document:", error); }
+      },
+
+      markDigitalDocumentsDownloaded: async (ids) => {
+        const uniqueIds = Array.from(new Set(ids.filter(Boolean)));
+        if (uniqueIds.length === 0) return;
+
+        const nowIso = new Date().toISOString();
+        const actorUid = get().currentUser?.uid || '';
+
+        // Actualización optimista inmediata en memoria
+        set((state) => ({
+          digitalDocuments: state.digitalDocuments.map((d) =>
+            uniqueIds.includes(d.id)
+              ? { ...d, downloadedByAdminAt: nowIso, downloadedByAdminUid: actorUid }
+              : d
+          ),
+        }));
+
+        try {
+          const CHUNK_SIZE = 400;
+          for (let i = 0; i < uniqueIds.length; i += CHUNK_SIZE) {
+            const chunk = uniqueIds.slice(i, i + CHUNK_SIZE);
+            const batch = writeBatch(db);
+            chunk.forEach((docId) => {
+              batch.update(doc(db, 'documents', docId), {
+                downloadedByAdminAt: nowIso,
+                downloadedByAdminUid: actorUid,
+              });
+            });
+            await batch.commit();
+          }
+        } catch (error) {
+          console.warn('[markDigitalDocumentsDownloaded] No se pudo persistir marca de descarga:', error);
+        }
       },
 
       deleteDigitalDocument: async (id) => {

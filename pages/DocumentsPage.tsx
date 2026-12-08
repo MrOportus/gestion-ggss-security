@@ -40,6 +40,12 @@ import TemplateList from '../components/documentTemplates/TemplateList';
 import TemplateMassAssignModal from '../components/documentTemplates/TemplateMassAssignModal';
 import SignatureModal from '../components/SignatureModal';
 import SharedSignatureBatchModal from '../components/SharedSignatureBatchModal';
+import SiteDocumentsBrowser from '../components/documents/SiteDocumentsBrowser';
+import {
+    buildSignedFileName,
+    downloadSingleSignedDocument,
+    resolveDocumentSite,
+} from '../lib/documentDownloadService';
 
 // Configurar worker de react-pdf (Usando el patrón recomendado para Vite)
 pdfjs.GlobalWorkerOptions.workerSrc = new URL(
@@ -55,9 +61,12 @@ const DocumentsPage: React.FC = () => {
         currentUser,
         employees,
         sites,
+        contratos,
+        fetchContratos,
         digitalDocuments,
         addDigitalDocument,
         signDigitalDocument,
+        markDigitalDocumentsDownloaded,
         deleteDigitalDocument,
         uploadFile,
         isLoading,
@@ -73,6 +82,8 @@ const DocumentsPage: React.FC = () => {
     } = useAppStore();
 
     const [activeTab, setActiveTab] = useState<'pending' | 'signed' | 'all' | 'corporate' | 'templates'>('pending');
+    const [adminGroupMode, setAdminGroupMode] = useState<'by_site' | 'by_employee'>('by_site');
+    const [downloadingDocId, setDownloadingDocId] = useState<string | null>(null);
     const [searchTerm, setSearchTerm] = useState('');
     const [showUploadModal, setShowUploadModal] = useState(false);
     const [showTemplateMassModal, setShowTemplateMassModal] = useState(false);
@@ -115,10 +126,13 @@ const DocumentsPage: React.FC = () => {
         setEmployeeDocsPages({});
     }, [searchTerm, activeTab]);
 
-    // Cargar plantillas de firma al montar (solo admin)
+    // Cargar plantillas de firma y contratos al montar (solo admin, para resolver sucursal en docs históricos)
     useEffect(() => {
         if (currentUser?.role === 'admin') {
             fetchSignatureTemplates();
+            if (contratos.length === 0) {
+                fetchContratos();
+            }
         }
     }, [currentUser?.role]);
 
@@ -234,20 +248,25 @@ const DocumentsPage: React.FC = () => {
             docs = docs.filter(d => d.status === activeTab);
         }
 
-        // Filtro por búsqueda (Título, Tipo o Nombre del Colaborador)
+        // Filtro por búsqueda (Título, Archivo original, Tipo, Colaborador o Sucursal)
         if (searchTerm) {
             const term = normalizeText(searchTerm);
             docs = docs.filter(d => {
-                const docMatches = normalizeText(d.title).includes(term) || normalizeText(d.type).includes(term);
+                const docMatches =
+                    normalizeText(d.title).includes(term) ||
+                    normalizeText(d.originalFileName || '').includes(term) ||
+                    normalizeText(d.type).includes(term);
                 const assignee = employees.find(e => e.id === d.assignedTo);
                 const nameMatches = assignee ? normalizeText(`${assignee.firstName} ${assignee.lastNamePaterno}`).includes(term) : false;
                 const rutMatches = assignee ? normalizeText(assignee.rut).includes(term) : false;
-                return docMatches || nameMatches || rutMatches;
+                const resolvedSite = resolveDocumentSite(d, employees, sites, contratos);
+                const siteMatches = normalizeText(resolvedSite.siteName).includes(term);
+                return docMatches || nameMatches || rutMatches || siteMatches;
             });
         }
 
         return docs;
-    }, [digitalDocuments, currentUser, activeTab, searchTerm, employees]);
+    }, [digitalDocuments, currentUser, activeTab, searchTerm, employees, sites, contratos]);
 
     // Cantidad de pendientes para la vista de guardia
     const pendingDocsCount = useMemo(() => {
@@ -303,8 +322,10 @@ const DocumentsPage: React.FC = () => {
             const uploadPromises = wizardFiles.map(async (file) => {
                 const fileName = `${Date.now()}_${file.name}`;
                 const originalUrl = await uploadFile(file, `original_docs/${fileName}`);
+                const cleanFileName = file.name.replace(/\.pdf$/i, '');
                 return {
-                    title: wizardFiles.length === 1 ? wizardDocTitle || file.name.replace('.pdf', '') : file.name.replace('.pdf', ''),
+                    title: wizardFiles.length === 1 ? wizardDocTitle.trim() || cleanFileName : cleanFileName,
+                    originalFileName: file.name,
                     type: wizardDocType,
                     originalUrl
                 };
@@ -372,11 +393,22 @@ const DocumentsPage: React.FC = () => {
                     );
                     if (hasSigned && conflictBehavior === 'omit') { skippedCount++; continue; }
 
+                    const resolvedSite = resolveDocumentSite(
+                        { assignedTo: worker.id },
+                        employees,
+                        sites,
+                        contratos
+                    );
+
                     creationPromises.push(
                         addDigitalDocument({
                             title: doc.title,
+                            originalFileName: doc.originalFileName,
                             type: doc.type,
                             assignedTo: worker.id,
+                            ...(resolvedSite.siteId !== 'sin_sucursal'
+                                ? { siteId: resolvedSite.siteId, siteName: resolvedSite.siteName }
+                                : {}),
                             originalUrl: doc.originalUrl,
                             signatureConfig
                         })
@@ -684,6 +716,23 @@ const DocumentsPage: React.FC = () => {
         });
     };
 
+    // Descarga individual controlada preservando "<NombreOriginal> Firmado.pdf"
+    const handleDownloadSignedDoc = async (doc: DigitalDocument, markAdminDownloaded: boolean) => {
+        if (!doc.signedUrl || downloadingDocId) return;
+        setDownloadingDocId(doc.id);
+        try {
+            const { fileName } = await downloadSingleSignedDocument(doc);
+            if (markAdminDownloaded) {
+                await markDigitalDocumentsDownloaded([doc.id]);
+            }
+            showNotification(`Descargado: ${fileName}`, 'success');
+        } catch (err: any) {
+            showNotification(err?.message || 'Error al descargar el documento.', 'error');
+        } finally {
+            setDownloadingDocId(null);
+        }
+    };
+
     return (
         <div className="p-4 md:p-6 max-w-7xl mx-auto space-y-6">
 
@@ -829,13 +878,41 @@ const DocumentsPage: React.FC = () => {
                             </button>
                         )}
                     </div>
+
+                    {/* Selector de Agrupación (Solo Admin en pestañas de documentos) */}
+                    {currentUser?.role === 'admin' && activeTab !== 'corporate' && activeTab !== 'templates' && (
+                        <div className="flex p-1 bg-slate-100 rounded-2xl w-full sm:w-auto shrink-0">
+                            <button
+                                type="button"
+                                onClick={() => setAdminGroupMode('by_site')}
+                                className={`flex-1 sm:flex-none px-4 py-2 rounded-xl text-xs font-black uppercase tracking-wider transition-all flex items-center justify-center gap-1.5 ${
+                                    adminGroupMode === 'by_site'
+                                        ? 'bg-blue-600 text-white shadow-sm'
+                                        : 'text-slate-500 hover:text-slate-700'
+                                }`}
+                            >
+                                <Building size={13} /> Por Sucursal
+                            </button>
+                            <button
+                                type="button"
+                                onClick={() => setAdminGroupMode('by_employee')}
+                                className={`flex-1 sm:flex-none px-4 py-2 rounded-xl text-xs font-black uppercase tracking-wider transition-all flex items-center justify-center gap-1.5 ${
+                                    adminGroupMode === 'by_employee'
+                                        ? 'bg-blue-600 text-white shadow-sm'
+                                        : 'text-slate-500 hover:text-slate-700'
+                                }`}
+                            >
+                                <Users size={13} /> Por Trabajador
+                            </button>
+                        </div>
+                    )}
                 </div>
 
                 <div className="relative w-full">
                     <Search className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" size={18} />
                     <input
                         type="text"
-                        placeholder="Buscar por título, tipo o colaborador..."
+                        placeholder="Buscar por archivo, título, tipo, colaborador o sucursal..."
                         className="w-full pl-10 pr-4 py-3 bg-slate-50 border-none rounded-2xl text-xs font-bold focus:ring-2 focus:ring-blue-500 outline-none"
                         value={searchTerm}
                         onChange={(e) => setSearchTerm(e.target.value)}
@@ -901,14 +978,14 @@ const DocumentsPage: React.FC = () => {
                                             </div>
                                         ) : (
                                             <div className="flex gap-2 w-full sm:w-auto">
-                                                <a
-                                                    href={doc.signedUrl}
-                                                    target="_blank"
-                                                    rel="noopener noreferrer"
-                                                    className="flex-1 sm:flex-none px-5 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-[11px] font-black uppercase tracking-widest transition-all shadow-lg shadow-emerald-100 flex items-center justify-center gap-1.5"
+                                                <button
+                                                    type="button"
+                                                    disabled={downloadingDocId === doc.id}
+                                                    onClick={() => void handleDownloadSignedDoc(doc, false)}
+                                                    className="flex-1 sm:flex-none px-5 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-[11px] font-black uppercase tracking-widest transition-all shadow-lg shadow-emerald-100 flex items-center justify-center gap-1.5 disabled:opacity-50"
                                                 >
-                                                    <Download size={12} /> Descargar
-                                                </a>
+                                                    {downloadingDocId === doc.id ? <Loader2 size={12} className="animate-spin" /> : <Download size={12} />} Descargar
+                                                </button>
                                             </div>
                                         )}
                                     </div>
@@ -917,6 +994,25 @@ const DocumentsPage: React.FC = () => {
                         </div>
                     )}
                 </div>
+            ) : adminGroupMode === 'by_site' ? (
+                /* VISTA AGRUPADA POR SUCURSAL / INSTALACIÓN Y TIPO PARA ADMINISTRADOR */
+                <SiteDocumentsBrowser
+                    documents={filteredDocs}
+                    employees={employees}
+                    sites={sites}
+                    contratos={contratos}
+                    activeTab={activeTab}
+                    onMarkDownloaded={markDigitalDocumentsDownloaded}
+                    onDeleteDoc={(doc) => {
+                        setAlertDialog({
+                            title: 'Eliminar Registro',
+                            message: `¿Seguro que deseas eliminar "${doc.originalFileName || doc.title}"?`,
+                            type: 'confirm',
+                            onConfirm: () => deleteDigitalDocument(doc.id),
+                        });
+                    }}
+                    showNotification={showNotification}
+                />
             ) : (
                 /* VISTA AGRUPADA POR TRABAJADOR PARA ADMINISTRADOR */
                 <div className="space-y-6">
@@ -971,7 +1067,21 @@ const DocumentsPage: React.FC = () => {
                                                         <FileText size={18} />
                                                     </div>
                                                     <div className="min-w-0">
-                                                        <h3 className="font-bold text-slate-700 text-sm truncate">{doc.title}</h3>
+                                                        <div className="flex items-center gap-2">
+                                                            <h3 className="font-bold text-slate-700 text-sm truncate" title={doc.status === 'signed' ? buildSignedFileName(doc) : (doc.originalFileName || doc.title)}>
+                                                                {doc.status === 'signed' ? buildSignedFileName(doc) : (doc.originalFileName || doc.title)}
+                                                            </h3>
+                                                            {doc.status === 'signed' && !doc.downloadedByAdminAt && (
+                                                                <span className="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-700 text-[9px] font-black uppercase tracking-wider shrink-0">
+                                                                    Nuevo
+                                                                </span>
+                                                            )}
+                                                            {doc.status === 'signed' && doc.downloadedByAdminAt && (
+                                                                <span className="px-2 py-0.5 rounded-full bg-slate-100 text-slate-500 text-[9px] font-black uppercase tracking-wider shrink-0">
+                                                                    Descargado
+                                                                </span>
+                                                            )}
+                                                        </div>
                                                         <div className="flex items-center gap-2 text-[10px] font-bold text-slate-400 mt-1">
                                                             <span className="bg-slate-100 px-1.5 py-0.5 rounded uppercase tracking-tighter">{doc.type}</span>
                                                             <span>•</span>
@@ -1009,14 +1119,14 @@ const DocumentsPage: React.FC = () => {
                                                         </div>
                                                     ) : (
                                                         <div className="flex gap-2 w-full sm:w-auto">
-                                                            <a
-                                                                href={doc.signedUrl}
-                                                                target="_blank"
-                                                                rel="noopener noreferrer"
-                                                                className="flex-1 sm:flex-none px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-[11px] font-black uppercase tracking-widest transition-all shadow-lg shadow-emerald-100 flex items-center justify-center gap-2"
+                                                            <button
+                                                                type="button"
+                                                                disabled={downloadingDocId === doc.id}
+                                                                onClick={() => void handleDownloadSignedDoc(doc, true)}
+                                                                className="flex-1 sm:flex-none px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-[11px] font-black uppercase tracking-widest transition-all shadow-lg shadow-emerald-100 flex items-center justify-center gap-2 disabled:opacity-50"
                                                             >
-                                                                <Download size={14} /> Descargar
-                                                            </a>
+                                                                {downloadingDocId === doc.id ? <Loader2 size={14} className="animate-spin" /> : <Download size={14} />} Descargar
+                                                            </button>
                                                             <button
                                                                 onClick={() => {
                                                                     setAlertDialog({

@@ -38,6 +38,7 @@ import { PDFDocument } from 'pdf-lib';
 import { Document, Page } from 'react-pdf';
 import { useAppStore } from '../store/useAppStore';
 import { resolvePdfSignatureBox } from '../lib/signaturePositioning';
+import { resolveDocumentSite } from '../lib/documentDownloadService';
 import { Employee, SignatureTemplate } from '../types';
 import { normalizeText } from '../lib/textUtils';
 
@@ -94,6 +95,8 @@ type WizardStep = 'tipo' | 'archivos' | 'firma' | 'procesamiento';
 export const SharedSignatureBatchModal: React.FC<Props> = ({ isOpen, onClose, onSuccess }) => {
     const {
         employees,
+        sites,
+        contratos,
         uploadFile,
         addDigitalDocument,
         signatureTemplates,
@@ -441,18 +444,28 @@ export const SharedSignatureBatchModal: React.FC<Props> = ({ isOpen, onClose, on
                 const uniqueStorageName = `${Date.now()}_${Math.random().toString(36).substring(2, 7)}_${item.name}`;
                 const originalUrl = await uploadFile(item.file, `original_docs/${uniqueStorageName}`);
 
-                // 2. Título personalizado o limpio
+                // 2. Título limpio y preservación exacta del nombre del archivo + sucursal del colaborador
                 const finalTitle = customTitlePrefix.trim()
                     ? `${customTitlePrefix.trim()} - ${cleanFileName}`
                     : cleanFileName;
+                const resolvedSite = resolveDocumentSite(
+                    { assignedTo: item.assignedEmployeeId! },
+                    employees,
+                    sites,
+                    contratos
+                );
 
                 // 3. Registrar documento en Firestore
                 setFilesList(prev => prev.map(f => f.id === item.id ? { ...f, processStatus: 'saving', uploadedUrl: originalUrl } : f));
 
                 const createdId = await addDigitalDocument({
                     title: finalTitle,
+                    originalFileName: item.name,
                     type: docType,
                     assignedTo: item.assignedEmployeeId!,
+                    ...(resolvedSite.siteId !== 'sin_sucursal'
+                        ? { siteId: resolvedSite.siteId, siteName: resolvedSite.siteName }
+                        : {}),
                     originalUrl,
                     signatureConfig: {
                         page: sigConfig.page,

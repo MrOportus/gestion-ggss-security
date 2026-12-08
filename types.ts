@@ -131,8 +131,13 @@ export interface Document {
 export interface DigitalDocument {
   id: string;
   title: string;
+  /** Nombre exacto del archivo PDF original subido (para preservarlo al descargar como "... Firmado.pdf"). */
+  originalFileName?: string;
   type: string;
   assignedTo: string;
+  /** Sucursal/instalación al momento de la asignación (con fallback a la sucursal del trabajador en docs antiguos). */
+  siteId?: string | number;
+  siteName?: string;
   status: 'pending' | 'signed';
   originalUrl: string;
   signedUrl?: string;
@@ -144,6 +149,9 @@ export interface DigitalDocument {
   validationId?: string;
   createdAt: string;
   signedAt?: string;
+  /** Marca administrativa de descarga del documento firmado (distingue "Nuevo firmado" vs "Descargado"). */
+  downloadedByAdminAt?: string;
+  downloadedByAdminUid?: string;
   signatureConfig?: {
     page: 'last' | 'specific';
     pageNumber?: number;
