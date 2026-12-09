@@ -75,6 +75,7 @@ const DocumentsPage: React.FC = () => {
         setPreselectedEmployeeForDoc,
         signatureTemplates,
         fetchSignatureTemplates,
+        fetchDocumentTemplates,
         addSignatureTemplate,
         updateSignatureTemplate,
         deleteSignatureTemplate,
@@ -126,15 +127,16 @@ const DocumentsPage: React.FC = () => {
         setEmployeeDocsPages({});
     }, [searchTerm, activeTab]);
 
-    // Cargar plantillas de firma y contratos al montar (solo admin, para resolver sucursal en docs históricos)
+    // Cargar plantillas de firma, plantillas documentales y contratos al montar (solo admin)
     useEffect(() => {
         if (currentUser?.role === 'admin') {
             fetchSignatureTemplates();
+            fetchDocumentTemplates();
             if (contratos.length === 0) {
                 fetchContratos();
             }
         }
-    }, [currentUser?.role]);
+    }, [currentUser?.role, fetchSignatureTemplates, fetchDocumentTemplates]);
 
     // Interceptar pre-selección para asignar contrato (desde Panel RRHH)
     useEffect(() => {

@@ -39,12 +39,14 @@ const TemplateList: React.FC = () => {
     const [editorOpen, setEditorOpen] = useState(false);
     const [editingTemplate, setEditingTemplate] = useState<DocumentTemplate | null>(null);
     const [assignTemplate, setAssignTemplate] = useState<DocumentTemplate | null>(null);
-    const [isLoading, setIsLoading] = useState(false);
+    const [isLoading, setIsLoading] = useState(() => documentTemplates.length === 0);
     const [hasLoaded, setHasLoaded] = useState(false);
 
     useEffect(() => {
         if (!hasLoaded) {
-            setIsLoading(true);
+            if (documentTemplates.length === 0) {
+                setIsLoading(true);
+            }
             fetchDocumentTemplates().finally(() => { setIsLoading(false); setHasLoaded(true); });
         }
     }, [fetchDocumentTemplates, hasLoaded]);

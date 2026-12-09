@@ -2,7 +2,7 @@
  * TemplateMassAssignModal.tsx
  * Wizard de asignación masiva: N plantillas -> M trabajadores.
  */
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
 import { X, Search, User, ChevronRight, Loader2, CheckCircle, AlertTriangle, FileText, CheckSquare, Square, Users, ShieldCheck } from 'lucide-react';
 import { useAppStore } from '../../store/useAppStore';
 import { DocumentTemplate, Employee } from '../../types';
@@ -16,11 +16,25 @@ interface Props {
 type Step = 'templates' | 'workers' | 'epp' | 'confirm' | 'processing';
 
 const TemplateMassAssignModal: React.FC<Props> = ({ onClose }) => {
-    const { employees, sites, documentTemplates, addDigitalDocument, showNotification } = useAppStore();
+    const { employees, sites, documentTemplates, fetchDocumentTemplates, addDigitalDocument, showNotification } = useAppStore();
     
     const [step, setStep] = useState<Step>('templates');
+    const [isLoadingTemplates, setIsLoadingTemplates] = useState<boolean>(() => documentTemplates.length === 0);
     const [searchTemplate, setSearchTemplate] = useState('');
     const [searchWorker, setSearchWorker] = useState('');
+
+    // Asegurar carga inmediata de plantillas al abrir el modal (aun sin visitar la pestaña Plantillas)
+    useEffect(() => {
+        let cancelled = false;
+        fetchDocumentTemplates().finally(() => {
+            if (!cancelled) {
+                setIsLoadingTemplates(false);
+            }
+        });
+        return () => {
+            cancelled = true;
+        };
+    }, [fetchDocumentTemplates]);
     
     const [selectedTemplates, setSelectedTemplates] = useState<Set<string>>(new Set());
     const [selectedWorkers, setSelectedWorkers] = useState<Set<string>>(new Set());
@@ -297,7 +311,12 @@ const TemplateMassAssignModal: React.FC<Props> = ({ onClose }) => {
                                 />
                             </div>
                             <div className="bg-white rounded-2xl border border-slate-200 divide-y divide-slate-100">
-                                {filteredTemplates.length === 0 ? (
+                                {isLoadingTemplates && activeTemplates.length === 0 ? (
+                                    <div className="text-center py-8 text-slate-400">
+                                        <Loader2 size={28} className="mx-auto mb-2 text-blue-500 animate-spin" />
+                                        <p className="text-sm font-medium">Cargando plantillas activas...</p>
+                                    </div>
+                                ) : filteredTemplates.length === 0 ? (
                                     <div className="text-center py-8 text-slate-400"><FileText size={32} className="mx-auto mb-2" /><p className="text-sm font-medium">No se encontraron plantillas activas</p></div>
                                 ) : (
                                     filteredTemplates.map(tpl => (
