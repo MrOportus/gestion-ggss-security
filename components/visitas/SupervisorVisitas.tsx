@@ -182,13 +182,18 @@ const SupervisorVisitas: React.FC = () => {
     return () => window.removeEventListener('aspro:abrir-visita', tryOpenPendingVisita);
   }, [recientes]);
 
-  // ── Borrador: autoguardado local (debounce) ─────────────────────────────
+  // ── Borrador: autoguardado local (inmediato al cambiar fotos; debounce en texto) ──
   const updateDraft = useCallback((fn: (d: VisitaDraft) => VisitaDraft) => {
     setDraft(prev => {
       if (!prev) return prev;
       const next = fn(prev);
       if (saveTimer.current) clearTimeout(saveTimer.current);
-      saveTimer.current = setTimeout(() => VisitasDraftService.save(next), 500);
+      if (next.fotos !== prev.fotos) {
+        // Persistir fotos de inmediato para no perder capturas si iOS Safari o Android recicla la pestaña al abrir la cámara
+        void VisitasDraftService.save(next);
+      } else {
+        saveTimer.current = setTimeout(() => VisitasDraftService.save(next), 500);
+      }
       return next;
     });
   }, []);

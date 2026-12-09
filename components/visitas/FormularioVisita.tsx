@@ -205,9 +205,14 @@ const FormularioVisita: React.FC<Props> = ({ draft, supervisorNombre, updateDraf
         nuevas.push(await crearFotoVisitaDesdeBlob(blob, draft.visitId, ambito));
       }
       updateDraft(d => ({ ...d, fotos: [...d.fotos, ...nuevas] }));
-    } catch (e) {
+    } catch (e: any) {
       console.warn('[Visitas] Error con fotografía:', e);
-      showNotification('No se pudo obtener la fotografía. Intente de nuevo.', 'error');
+      const msg = String(e?.message || e || '').toLowerCase();
+      if (msg.includes('permission') || msg.includes('denied')) {
+        showNotification('Permiso de cámara o galería denegado. Habilítelo en los ajustes del dispositivo.', 'error');
+      } else {
+        showNotification('No se pudo obtener la fotografía. Intente de nuevo.', 'error');
+      }
     } finally {
       setProcesandoFoto(false);
     }
@@ -589,6 +594,8 @@ const FormularioVisita: React.FC<Props> = ({ draft, supervisorNombre, updateDraf
                   value={la.turnosExtras ?? null}
                   onChange={v => updateDraft(d => ({
                     ...d,
+                    // Si cambia a "No", limpiar fotos huérfanas de turnos extras para no subirlas por error
+                    fotos: v === false ? d.fotos.filter(f => f.ambito !== 'libro_asistencia_extras') : d.fotos,
                     libroAsistencia: {
                       ...(d.libroAsistencia ?? { revisado: true, estado: null, observacion: '', turnosExtras: null }),
                       revisado: true,

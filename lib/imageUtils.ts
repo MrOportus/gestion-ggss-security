@@ -162,6 +162,11 @@ export const compressImage = (
                 // --- Exportación JPEG ---
                 canvas.toBlob(
                     (jpegBlob) => {
+                        // Liberar explícitamente el buffer GPU del canvas (crucial en iOS Safari al tomar múltiples fotos)
+                        try {
+                            canvas.width = 0;
+                            canvas.height = 0;
+                        } catch { /* noop */ }
                         cleanup();
                         if (jpegBlob && jpegBlob.size > 0) {
                             console.log(`[compressImage] JPEG: ${(jpegBlob.size / 1024).toFixed(1)} KB`);
@@ -188,27 +193,98 @@ export const compressImage = (
     });
 };
 
+/**
+ * Selector de archivos/cámara Web hardened para iOS Safari y WebViews móviles:
+ * - Monta el <input> oculto en document.body (evita pérdida de onchange por GC en Safari).
+ * - Preserva el gesto síncrono de usuario al llamar input.click() de inmediato.
+ * - Destraba "PROCESANDO…" si el usuario cancela en navegadores que no emiten el evento `cancel`,
+ *   esperando 1500 ms tras recuperar foco/visibilidad para dar margen al transcodificado HEIC->JPEG de iOS.
+ */
 function selectFilesFromInput(opts: { camera: boolean; multiple?: boolean }): Promise<File[]> {
     return new Promise((resolve) => {
         const input = document.createElement('input');
         input.type = 'file';
         input.accept = 'image/*';
-        if (opts.camera) input.capture = 'environment';
-        if (opts.multiple) input.multiple = true;
+        if (opts.camera) {
+            input.capture = 'environment';
+            input.setAttribute('capture', 'environment');
+        }
+        if (opts.multiple) {
+            input.multiple = true;
+        }
+
+        // Oculto fuera de pantalla (nunca display:none porque versiones de iOS Safari ignoran .click())
+        input.style.position = 'fixed';
+        input.style.top = '-9999px';
+        input.style.left = '-9999px';
+        input.style.width = '1px';
+        input.style.height = '1px';
+        input.style.opacity = '0';
+        input.style.pointerEvents = 'none';
+        input.setAttribute('aria-hidden', 'true');
+        input.tabIndex = -1;
+
+        document.body.appendChild(input);
+
         let settled = false;
+        let focusTimer: ReturnType<typeof setTimeout> | null = null;
+
         const finish = (files: File[]) => {
             if (settled) return;
             settled = true;
+            if (focusTimer) {
+                clearTimeout(focusTimer);
+                focusTimer = null;
+            }
+            window.removeEventListener('focus', scheduleCancelCheck);
+            document.removeEventListener('visibilitychange', handleVisibilityReturn);
+            try {
+                if (input.parentNode) {
+                    input.parentNode.removeChild(input);
+                }
+            } catch { /* noop */ }
             resolve(files);
         };
-        input.onchange = () => finish(Array.from(input.files ?? []));
-        input.addEventListener('cancel', () => finish([]));
-        input.click();
+
+        const scheduleCancelCheck = () => {
+            if (settled) return;
+            if (focusTimer) clearTimeout(focusTimer);
+            // Margen de 1500 ms: en iOS Safari `focus` dispara antes que `onchange` mientras transcodifica HEIC -> JPEG
+            focusTimer = setTimeout(() => {
+                if (settled) return;
+                const picked = Array.from(input.files ?? []);
+                finish(picked);
+            }, 1500);
+        };
+
+        const handleVisibilityReturn = () => {
+            if (document.visibilityState === 'visible') {
+                scheduleCancelCheck();
+            }
+        };
+
+        input.addEventListener('change', () => {
+            finish(Array.from(input.files ?? []));
+        }, { once: true });
+
+        input.addEventListener('cancel', () => {
+            finish([]);
+        }, { once: true });
+
+        window.addEventListener('focus', scheduleCancelCheck);
+        document.addEventListener('visibilitychange', handleVisibilityReturn);
+
+        try {
+            input.click();
+        } catch {
+            finish([]);
+        }
     });
 }
 
 /**
- * Captura o selecciona fotografías usando @capacitor/camera en Android nativo.
+ * Captura o selecciona fotografías usando @capacitor/camera en Android nativo
+ * y fallback Web hardened en iOS Safari / navegador.
  *
  * Usar resultType: CameraResultType.DataUrl + saveToGallery: false hace que
  * LegacyCameraFlow elimine el archivo temporal en /Android/data/.../files/Pictures/
@@ -236,15 +312,30 @@ export async function captureAndCompressPhotos(options: {
             if (photos.length === 0) return [];
 
             const results: Blob[] = [];
+            let failedCount = 0;
             for (const p of photos) {
-                if (!p.webPath) continue;
-                const resp = await fetch(p.webPath);
-                const rawBlob = await resp.blob();
-                const watermarkData = options.getWatermarkData ? options.getWatermarkData() : undefined;
-                const compressed = await compressImage(rawBlob, quality, maxWidth, watermarkData);
-                results.push(compressed);
+                if (!p.webPath) {
+                    failedCount++;
+                    continue;
+                }
+                try {
+                    const resp = await fetch(p.webPath);
+                    const rawBlob = await resp.blob();
+                    const watermarkData = options.getWatermarkData ? options.getWatermarkData() : undefined;
+                    const compressed = await compressImage(rawBlob, quality, maxWidth, watermarkData);
+                    results.push(compressed);
+                } catch (photoErr) {
+                    failedCount++;
+                    console.warn('[captureAndCompressPhotos] Error procesando una foto de galería:', photoErr);
+                }
             }
-            return results;
+            if (results.length > 0) {
+                return results;
+            }
+            if (failedCount > 0) {
+                throw new Error('No se pudieron procesar las fotografías seleccionadas');
+            }
+            return [];
         } catch (err: any) {
             if (isCameraCancelError(err)) {
                 return [];
@@ -259,6 +350,16 @@ export async function captureAndCompressPhotos(options: {
 
     if (Capacitor.isNativePlatform() && (options.source === 'camera' || !options.multiple)) {
         try {
+            if (options.source === 'camera') {
+                const perms = await CapacitorCamera.checkPermissions();
+                if (perms.camera !== 'granted') {
+                    const req = await CapacitorCamera.requestPermissions({ permissions: ['camera'] });
+                    if (req.camera !== 'granted') {
+                        throw new Error('Camera permission denied');
+                    }
+                }
+            }
+
             const photo = await CapacitorCamera.getPhoto({
                 quality: Math.min(95, Math.max(40, Math.round(quality * 100))),
                 allowEditing: false,
@@ -297,10 +398,19 @@ export async function captureAndCompressPhotos(options: {
     if (files.length === 0) return [];
 
     const results: Blob[] = [];
+    let lastErr: unknown = null;
     for (const file of files) {
-        const watermarkData = options.getWatermarkData ? options.getWatermarkData() : undefined;
-        const compressed = await compressImage(file, quality, maxWidth, watermarkData);
-        results.push(compressed);
+        try {
+            const watermarkData = options.getWatermarkData ? options.getWatermarkData() : undefined;
+            const compressed = await compressImage(file, quality, maxWidth, watermarkData);
+            results.push(compressed);
+        } catch (fileErr) {
+            lastErr = fileErr;
+            console.warn('[captureAndCompressPhotos] Error comprimiendo archivo seleccionado:', fileErr);
+        }
+    }
+    if (results.length === 0 && lastErr) {
+        throw lastErr;
     }
     return results;
 }
