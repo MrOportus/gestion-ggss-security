@@ -15,8 +15,9 @@ import React, { useState, useEffect, useRef } from 'react';
 import {
   FileText, Upload, Plus, CheckCircle2, AlertTriangle, AlertCircle,
   Copy, Download, Trash2, Eye, RefreshCw, Sparkles, FileCode, Check, X,
-  Layers, Tag, Info, ArrowUpRight, DollarSign
+  Layers, Tag, Info, ArrowUpRight, DollarSign, Edit2
 } from 'lucide-react';
+import { useAppStore } from '../../store/useAppStore';
 import {
   localContractTemplateService,
   PlantillaContractual,
@@ -28,9 +29,11 @@ import {
 } from '../../lib/contratos/sueldoMinimoLegalService';
 
 export const ContractTemplatesManager: React.FC = () => {
+  const { showNotification, showConfirmation } = useAppStore();
   const [plantillas, setPlantillas] = useState<PlantillaContractual[]>([]);
   const [cargando, setCargando] = useState<boolean>(true);
   const [modalSubidaAbierto, setModalSubidaAbierto] = useState<boolean>(false);
+  const [plantillaEnEdicion, setPlantillaEnEdicion] = useState<PlantillaContractual | null>(null);
   const [plantillaSeleccionadaParaVer, setPlantillaSeleccionadaParaVer] = useState<PlantillaContractual | null>(null);
 
   // Estado de Configuración Permanente de Sueldo Base
@@ -46,7 +49,7 @@ export const ContractTemplatesManager: React.FC = () => {
       setSueldoGuardadoOk(true);
       setTimeout(() => setSueldoGuardadoOk(false), 3000);
     } catch (err: any) {
-      alert(err.message || 'Ingrese un monto de sueldo base válido mayor a $0.');
+      showNotification(err.message || 'Ingrese un monto de sueldo base válido mayor a $0.', 'error');
     }
   };
 
@@ -115,9 +118,9 @@ export const ContractTemplatesManager: React.FC = () => {
     }
   };
 
-  // Guardar nueva plantilla en IndexedDB
+  // Guardar nueva plantilla o actualizar plantilla existente
   const handleGuardarPlantilla = async () => {
-    if (!archivoSeleccionado) {
+    if (!plantillaEnEdicion && !archivoSeleccionado) {
       setErrorCarga('Debe seleccionar un archivo DOCX.');
       return;
     }
@@ -130,19 +133,35 @@ export const ContractTemplatesManager: React.FC = () => {
     setErrorCarga(null);
 
     try {
-      const buffer = await archivoSeleccionado.arrayBuffer();
-      await localContractTemplateService.guardarPlantillaDOCX({
-        nombre: nombrePlantilla,
-        tipoDocumento,
-        tipoContrato,
-        archivoNombre: archivoSeleccionado.name,
-        archivoBuffer: buffer,
-        descripcion,
-        plantillaBaseId
-      });
+      if (plantillaEnEdicion) {
+        const buffer = archivoSeleccionado ? await archivoSeleccionado.arrayBuffer() : undefined;
+        await localContractTemplateService.actualizarPlantilla(plantillaEnEdicion.id, {
+          nombre: nombrePlantilla,
+          tipoDocumento,
+          tipoContrato,
+          descripcion,
+          ...(archivoSeleccionado && buffer
+            ? { archivoNombre: archivoSeleccionado.name, archivoBuffer: buffer }
+            : {})
+        });
+        showNotification('Plantilla actualizada correctamente', 'success');
+      } else {
+        const buffer = await archivoSeleccionado!.arrayBuffer();
+        await localContractTemplateService.guardarPlantillaDOCX({
+          nombre: nombrePlantilla,
+          tipoDocumento,
+          tipoContrato,
+          archivoNombre: archivoSeleccionado!.name,
+          archivoBuffer: buffer,
+          descripcion,
+          plantillaBaseId
+        });
+        showNotification('Plantilla guardada correctamente', 'success');
+      }
 
       // Limpiar y cerrar modal
       setModalSubidaAbierto(false);
+      setPlantillaEnEdicion(null);
       setArchivoSeleccionado(null);
       setNombrePlantilla('');
       setDescripcion('');
@@ -150,10 +169,24 @@ export const ContractTemplatesManager: React.FC = () => {
       setResultadoValidacion(null);
       await cargarPlantillas();
     } catch (err: any) {
-      setErrorCarga(err.message || 'Error guardando plantilla en IndexedDB.');
+      setErrorCarga(err.message || 'Error guardando plantilla.');
     } finally {
       setGuardando(false);
     }
+  };
+
+  // Abrir edición de metadatos (y archivo opcional) de una plantilla existente
+  const handleAbrirEdicion = (p: PlantillaContractual) => {
+    setPlantillaEnEdicion(p);
+    setPlantillaBaseId(undefined);
+    setNombrePlantilla(p.nombre);
+    setTipoDocumento(p.tipoDocumento);
+    setTipoContrato(p.tipoContrato);
+    setDescripcion(p.descripcion || '');
+    setArchivoSeleccionado(null);
+    setResultadoValidacion(null);
+    setErrorCarga(null);
+    setModalSubidaAbierto(true);
   };
 
   // Alternar estado activo/inactivo
@@ -162,7 +195,7 @@ export const ContractTemplatesManager: React.FC = () => {
       await localContractTemplateService.cambiarEstadoPlantilla(p.id, !p.activa);
       await cargarPlantillas();
     } catch (err: any) {
-      alert(err.message);
+      showNotification(err.message || 'Error al cambiar el estado de la plantilla.', 'error');
     }
   };
 
@@ -179,12 +212,13 @@ export const ContractTemplatesManager: React.FC = () => {
       // Revocar de inmediato para evitar memory leaks
       setTimeout(revocar, 2000);
     } catch (err: any) {
-      alert(err.message);
+      showNotification(err.message || 'Error al descargar la plantilla.', 'error');
     }
   };
 
   // Duplicar como nueva versión
   const handleCrearNuevaVersion = (p: PlantillaContractual) => {
+    setPlantillaEnEdicion(null);
     setPlantillaBaseId(p.id);
     setNombrePlantilla(`${p.nombre} (v${p.version + 1})`);
     setTipoDocumento(p.tipoDocumento);
@@ -197,11 +231,21 @@ export const ContractTemplatesManager: React.FC = () => {
   };
 
   // Eliminar plantilla
-  const handleEliminar = async (p: PlantillaContractual) => {
-    if (confirm(`¿Confirma eliminar la plantilla "${p.nombre}"?`)) {
-      await localContractTemplateService.eliminarPlantilla(p.id);
-      await cargarPlantillas();
-    }
+  const handleEliminar = (p: PlantillaContractual) => {
+    showConfirmation({
+      title: 'Eliminar Plantilla',
+      message: `¿Confirma eliminar la plantilla "${p.nombre}"? Esta acción no se puede deshacer.`,
+      type: 'alert',
+      onConfirm: async () => {
+        try {
+          await localContractTemplateService.eliminarPlantilla(p.id);
+          await cargarPlantillas();
+          showNotification('Plantilla eliminada correctamente', 'success');
+        } catch (err: any) {
+          showNotification(err.message || 'Error al eliminar la plantilla.', 'error');
+        }
+      }
+    });
   };
 
   return (
@@ -231,8 +275,11 @@ export const ContractTemplatesManager: React.FC = () => {
           </button>
           <button
             onClick={() => {
+              setPlantillaEnEdicion(null);
               setArchivoSeleccionado(null);
               setNombrePlantilla('');
+              setTipoDocumento('Contrato');
+              setTipoContrato('Plazo Fijo');
               setDescripcion('');
               setPlantillaBaseId(undefined);
               setResultadoValidacion(null);
@@ -391,6 +438,15 @@ export const ContractTemplatesManager: React.FC = () => {
                 </button>
 
                 <div className="flex items-center gap-1">
+                  {!p.esEjemploSintetico && (
+                    <button
+                      onClick={() => handleAbrirEdicion(p)}
+                      className="p-1.5 hover:bg-blue-100 text-blue-600 rounded-lg transition"
+                      title="Editar nombre, modalidad contractual, descripción o archivo DOCX"
+                    >
+                      <Edit2 size={15} />
+                    </button>
+                  )}
                   <button
                     onClick={() => handleDescargar(p)}
                     className="p-1.5 hover:bg-slate-200 text-slate-600 rounded-lg transition"
@@ -429,17 +485,28 @@ export const ContractTemplatesManager: React.FC = () => {
             <div className="p-6 border-b border-slate-100 flex items-center justify-between bg-white">
               <div className="flex items-center gap-3">
                 <div className="w-10 h-10 rounded-2xl bg-blue-600 text-white shadow-lg shadow-blue-200 flex items-center justify-center font-bold">
-                  <Upload size={18} />
+                  {plantillaEnEdicion ? <Edit2 size={18} /> : <Upload size={18} />}
                 </div>
                 <div>
                   <h3 className="text-base font-black text-slate-900 uppercase tracking-tight">
-                    {plantillaBaseId ? 'Subir Nueva Versión de Plantilla' : 'Subir Nueva Plantilla DOCX'}
+                    {plantillaEnEdicion
+                      ? 'Editar Plantilla DOCX'
+                      : plantillaBaseId
+                      ? 'Subir Nueva Versión de Plantilla'
+                      : 'Subir Nueva Plantilla DOCX'}
                   </h3>
-                  <p className="text-xs text-slate-400 font-medium">Microsoft Word (.docx) con etiquetas de sustitución</p>
+                  <p className="text-xs text-slate-400 font-medium">
+                    {plantillaEnEdicion
+                      ? 'Modifica nombre, modalidad contractual, descripción o reemplaza el archivo Word'
+                      : 'Microsoft Word (.docx) con etiquetas de sustitución'}
+                  </p>
                 </div>
               </div>
               <button
-                onClick={() => setModalSubidaAbierto(false)}
+                onClick={() => {
+                  setModalSubidaAbierto(false);
+                  setPlantillaEnEdicion(null);
+                }}
                 className="p-2 text-slate-400 hover:text-slate-600 rounded-xl hover:bg-slate-100 transition"
               >
                 <X size={18} />
@@ -470,6 +537,15 @@ export const ContractTemplatesManager: React.FC = () => {
                     <p className="text-sm font-bold text-slate-800">{archivoSeleccionado.name}</p>
                     <p className="text-xs text-slate-500 font-medium">
                       {(archivoSeleccionado.size / 1024).toFixed(1)} KB · Clic para cambiar archivo
+                    </p>
+                  </div>
+                ) : plantillaEnEdicion ? (
+                  <div>
+                    <p className="text-xs font-bold text-slate-700 uppercase tracking-wider">
+                      Archivo actual: {plantillaEnEdicion.archivoNombre || `${plantillaEnEdicion.nombre}.docx`}
+                    </p>
+                    <p className="text-[11px] text-slate-400 mt-1">
+                      Opcional · Haz clic aquí solo si deseas reemplazar el archivo DOCX
                     </p>
                   </div>
                 ) : (
@@ -620,14 +696,17 @@ export const ContractTemplatesManager: React.FC = () => {
             {/* Footer con Acciones */}
             <div className="p-6 border-t border-slate-100 bg-white flex items-center justify-end gap-3">
               <button
-                onClick={() => setModalSubidaAbierto(false)}
+                onClick={() => {
+                  setModalSubidaAbierto(false);
+                  setPlantillaEnEdicion(null);
+                }}
                 className="px-4 py-2.5 text-xs font-black uppercase tracking-wider text-slate-600 bg-white border border-slate-200 hover:bg-slate-50 rounded-xl transition"
               >
                 Cancelar
               </button>
               <button
                 onClick={handleGuardarPlantilla}
-                disabled={guardando || !archivoSeleccionado || !nombrePlantilla.trim()}
+                disabled={guardando || (!plantillaEnEdicion && !archivoSeleccionado) || !nombrePlantilla.trim()}
                 className="px-6 py-2.5 bg-blue-600 hover:bg-blue-700 disabled:bg-slate-300 text-white text-xs font-black uppercase tracking-wider rounded-xl transition active:scale-95 shadow-md shadow-blue-200 flex items-center gap-2"
               >
                 {guardando ? (
@@ -638,7 +717,7 @@ export const ContractTemplatesManager: React.FC = () => {
                 ) : (
                   <>
                     <Check size={14} />
-                    <span>Guardar Plantilla</span>
+                    <span>{plantillaEnEdicion ? 'Guardar Cambios' : 'Guardar Plantilla'}</span>
                   </>
                 )}
               </button>

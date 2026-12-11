@@ -1557,6 +1557,86 @@ class LocalContractTemplateService {
   }
 
   /**
+   * Actualiza los metadatos (nombre, tipo de documento, modalidad contractual, descripción)
+   * y opcionalmente reemplaza el archivo DOCX de una plantilla existente,
+   * sincronizando tanto en IndexedDB como en Firebase.
+   */
+  public async actualizarPlantilla(
+    id: string,
+    cambios: {
+      nombre: string;
+      tipoDocumento: 'Contrato' | 'Anexo';
+      tipoContrato: 'Plazo Fijo' | 'Indefinido' | 'Obra y Faena' | 'Part-Time';
+      descripcion?: string;
+      archivoNombre?: string;
+      archivoBuffer?: ArrayBuffer;
+    }
+  ): Promise<PlantillaContractual> {
+    await this.inicializar();
+
+    const actual = await this.obtenerPlantillaPorId(id);
+    if (!actual) throw new Error(`Plantilla #${id} no encontrada.`);
+    if (actual.esEjemploSintetico) {
+      throw new Error('Las plantillas de ejemplo sintético no se pueden editar directamente.');
+    }
+
+    const nombreLimpio = cambios.nombre.trim();
+    if (!nombreLimpio) {
+      throw new Error('El nombre de la plantilla es obligatorio.');
+    }
+
+    let actualizada: PlantillaContractual = {
+      ...actual,
+      nombre: nombreLimpio,
+      tipoDocumento: cambios.tipoDocumento,
+      tipoContrato: cambios.tipoContrato,
+      descripcion: cambios.descripcion !== undefined ? cambios.descripcion.trim() : actual.descripcion,
+    };
+
+    let nuevoBuffer: ArrayBuffer | null = null;
+    if (cambios.archivoBuffer) {
+      const MAX_BYTES = 10 * 1024 * 1024;
+      if (cambios.archivoBuffer.byteLength > MAX_BYTES) {
+        throw new Error(
+          `El archivo supera el tamaño máximo permitido de 10 MB (${(cambios.archivoBuffer.byteLength / 1024 / 1024).toFixed(2)} MB).`
+        );
+      }
+
+      const validacion = await this.inspeccionarYValidarDOCX(cambios.archivoBuffer);
+      const hashSha256 = await calcularSha256(cambios.archivoBuffer);
+      const erroresValidacion: string[] = [...validacion.erroresSintaxis];
+      if (validacion.variablesNoReconocidas.length > 0) {
+        erroresValidacion.push(
+          `Contiene ${validacion.variablesNoReconocidas.length} variable(s) no soportada(s): ${validacion.variablesNoReconocidas.join(', ')}`
+        );
+      }
+
+      actualizada = {
+        ...actualizada,
+        archivoNombre: cambios.archivoNombre || actual.archivoNombre,
+        tamanoBytes: cambios.archivoBuffer.byteLength,
+        hashSha256,
+        variablesDetectadas: validacion.variablesDetectadas,
+        erroresValidacion,
+        activa: validacion.validaParaEmision ? actualizada.activa : false,
+      };
+      nuevoBuffer = cambios.archivoBuffer;
+    }
+
+    const fb = await this.obtenerFirebase();
+    if (fb) {
+      await this.publicarPlantillaRemota(actualizada, nuevoBuffer);
+    }
+
+    if (nuevoBuffer) {
+      await this.binaryStore.setItem(id, nuevoBuffer);
+    }
+    await this.metadataStore.setItem(id, actualizada);
+
+    return actualizada;
+  }
+
+  /**
    * Activa o desactiva una plantilla
    */
   public async cambiarEstadoPlantilla(id: string, activa: boolean): Promise<PlantillaContractual> {
