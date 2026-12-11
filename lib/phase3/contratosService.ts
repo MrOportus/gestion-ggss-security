@@ -2,6 +2,23 @@ import { collection, doc, getDoc, getDocs, query, setDoc, where, updateDoc } fro
 import { db } from '../firebase';
 import { Contrato } from '../../types/phase1';
 import { Employee, EstadoOperativoColaborador } from '../../types';
+import {
+  isPartTimeContractType,
+  getContractTypePriority,
+  hasActivePrimaryContract,
+  shouldSupersedeContract,
+  sortContractsByPriority,
+  pickPrimaryContract
+} from './contractPriority';
+
+export {
+  isPartTimeContractType,
+  getContractTypePriority,
+  hasActivePrimaryContract,
+  shouldSupersedeContract,
+  sortContractsByPriority,
+  pickPrimaryContract
+};
 
 export function cleanFirestorePayload<T extends Record<string, any>>(obj: T): Partial<T> {
   const result: any = {};
@@ -192,32 +209,10 @@ export function isDuplicateContract(
 
 /**
  * Obtiene el contrato principal vigente de una lista de contratos de un colaborador.
- * Prioriza: 'vigente' no caducado > 'pendiente_firma' > último registrado.
+ * Prioriza: Principal vigente (Indefinido / Obra y Faena > Plazo Fijo) > Principal pendiente > Part-Time vigente > último registrado.
  */
 export function getActiveContract(contratos: Contrato[], referenceDate?: string): Contrato | null {
-  if (!contratos || contratos.length === 0) return null;
-  const today = referenceDate || new Date().toISOString().split('T')[0];
-  const valid = contratos.filter(c => c.estado !== 'anulado');
-  if (valid.length === 0) return null;
-
-  // 1. Contrato vigente que no haya caducado por fecha
-  const vigenteNoCaducado = valid.find(c => 
-    c.estado === 'vigente' && (!c.fechaTermino || c.fechaTermino >= today)
-  );
-  if (vigenteNoCaducado) return vigenteNoCaducado;
-
-  // 2. Contrato pendiente de firma
-  const pendiente = valid.find(c => c.estado === 'pendiente_firma');
-  if (pendiente) return pendiente;
-
-  // 3. Si todos caducaron o están vencidos, retorna el más reciente por fechaInicio / fechaTermino
-  const sorted = [...valid].sort((a, b) => {
-    const aTerm = a.fechaTermino || '9999-99-99';
-    const bTerm = b.fechaTermino || '9999-99-99';
-    if (aTerm !== bTerm) return bTerm.localeCompare(aTerm);
-    return (b.fechaInicio || '').localeCompare(a.fechaInicio || '');
-  });
-  return sorted[0] || null;
+  return pickPrimaryContract(contratos, referenceDate);
 }
 
 /**
@@ -248,7 +243,7 @@ export function resolveEmployeeOperationalStatus(emp: Employee): EstadoOperativo
 
 export { formatDateDDMMYYYY } from '../textUtils';
 
-export type EvaluatedContractBadgeStatus = 'vigente' | 'por_vencer' | 'caducado' | 'renovado' | 'pendiente_firma' | 'borrador' | 'anulado';
+export type EvaluatedContractBadgeStatus = 'vigente' | 'por_vencer' | 'caducado' | 'renovado' | 'pendiente_firma' | 'borrador' | 'anulado' | 'desvinculado';
 
 export interface EvaluatedContractBadge {
   status: EvaluatedContractBadgeStatus;
@@ -301,6 +296,16 @@ export function evaluateContractBadge(contract: Contrato, referenceDate?: string
       status: 'pendiente_firma',
       label: 'Pendiente Firma',
       badgeClass: 'bg-purple-50 text-purple-700 border border-purple-200',
+      isCaducado: false,
+      diffDays: null
+    };
+  }
+
+  if (contract.estado === 'desvinculado' || contract.estado === 'finiquitado') {
+    return {
+      status: 'desvinculado',
+      label: contract.estado === 'finiquitado' ? 'Finiquitado' : 'Desvinculado',
+      badgeClass: 'bg-slate-100 text-slate-600 border border-slate-300',
       isCaducado: false,
       diffDays: null
     };

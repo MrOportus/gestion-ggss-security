@@ -13,6 +13,7 @@
 import PizZip from 'pizzip';
 import type { DigitalDocument, Employee, Site } from '../types';
 import type { Contrato } from '../types/phase1';
+import { sortContractsByPriority } from './phase3/contractPriority';
 
 const INVALID_FILENAME_CHARS_RE = /[\\/:*?"<>|\u0000-\u001f]+/g;
 
@@ -95,7 +96,10 @@ export function resolveDocumentSite(
   doc: Pick<DigitalDocument, 'assignedTo' | 'siteId' | 'siteName'>,
   employees: Pick<Employee, 'id' | 'currentSiteId'>[],
   sites: Pick<Site, 'id' | 'name'>[],
-  contratos?: Pick<Contrato, 'colaboradorId' | 'sucursalId' | 'estado' | 'fechaTermino'>[],
+  contratos?: Array<
+    Pick<Contrato, 'colaboradorId' | 'sucursalId' | 'estado'> &
+      Partial<Pick<Contrato, 'tipo' | 'fechaInicio' | 'fechaTermino' | 'creadoEn'>>
+  >,
 ): ResolvedDocumentSite {
   const lookupSite = (rawId: unknown, fallbackName?: string): ResolvedDocumentSite | null => {
     if (!isValidSiteId(rawId)) return null;
@@ -116,14 +120,15 @@ export function resolveDocumentSite(
   const fromEmp = lookupSite(emp?.currentSiteId);
   if (fromEmp) return fromEmp;
 
-  // 3. Respaldo en contratos vigentes/recientes del trabajador
+  // 3. Respaldo en contratos vigentes/recientes del trabajador (prioriza principal sobre Part-Time)
   if (contratos && contratos.length > 0) {
     const empContracts = contratos.filter(
-      (c) => c.colaboradorId === doc.assignedTo && isValidSiteId(c.sucursalId),
+      (c) =>
+        c.colaboradorId === doc.assignedTo &&
+        c.estado !== 'anulado' &&
+        isValidSiteId(c.sucursalId),
     );
-    const activeContract =
-      empContracts.find((c) => c.estado === 'vigente' || c.estado === 'pendiente_firma') ||
-      empContracts[0];
+    const activeContract = sortContractsByPriority(empContracts)[0];
     const fromContract = lookupSite(activeContract?.sucursalId);
     if (fromContract) return fromContract;
   }

@@ -6,7 +6,7 @@ import { collection, query, where, onSnapshot, orderBy, doc, updateDoc, limit } 
 import { db } from '../lib/firebase';
 import { Employee, BoardNote } from '../types';
 import { Contrato } from '../types/phase1';
-import { resolveEmployeeOperationalStatus } from '../lib/phase3/contratosService';
+import { resolveEmployeeOperationalStatus, sortContractsByPriority } from '../lib/phase3/contratosService';
 import {
   Users, FileCheck, MapPin, Search, Eye, AlertCircle, ShieldAlert, FileWarning, LogOut, Bell, Clock, Calendar, CheckCircle, Cake
 } from 'lucide-react';
@@ -178,7 +178,8 @@ const AdminDashboard: React.FC = () => {
           | 'pendiente_firma'
           | 'sin_contrato'
           | 'renovado'
-          | 'borrador';
+          | 'borrador'
+          | 'desvinculado';
         diffDays: number | null;
         resolvedSiteId: string;
         resolvedCargo: string;
@@ -190,18 +191,7 @@ const AdminDashboard: React.FC = () => {
       const userContracts = contractsByWorker.get(emp.id) || [];
       const validContracts = userContracts.filter(c => c.estado !== 'anulado');
 
-      const sortedContracts = [...validContracts].sort((a, b) => {
-        const aIsVig = a.estado === 'vigente' && (!a.fechaTermino || a.fechaTermino >= todayIso) ? 1 : 0;
-        const bIsVig = b.estado === 'vigente' && (!b.fechaTermino || b.fechaTermino >= todayIso) ? 1 : 0;
-        if (aIsVig !== bIsVig) return bIsVig - aIsVig;
-        const aTerm = a.fechaTermino || '9999-99-99';
-        const bTerm = b.fechaTermino || '9999-99-99';
-        if (aTerm !== bTerm) return bTerm.localeCompare(aTerm);
-        const aIni = a.fechaInicio || '';
-        const bIni = b.fechaInicio || '';
-        if (aIni !== bIni) return bIni.localeCompare(aIni);
-        return (b.creadoEn || '').localeCompare(a.creadoEn || '');
-      });
+      const sortedContracts = sortContractsByPriority(validContracts, todayIso);
 
       const activeContract = sortedContracts[0] || null;
 
@@ -212,7 +202,8 @@ const AdminDashboard: React.FC = () => {
         | 'pendiente_firma'
         | 'sin_contrato'
         | 'renovado'
-        | 'borrador' = 'sin_contrato';
+        | 'borrador'
+        | 'desvinculado' = 'sin_contrato';
       let contractType = 'Sin Registro';
       let contractDates = 'Sin contrato';
       let fechaInicio: string | undefined = undefined;
@@ -227,13 +218,16 @@ const AdminDashboard: React.FC = () => {
           activeContract.fechaTermino ? formatDateDDMMYYYY(activeContract.fechaTermino) : 'Sin fecha de término'
         }`;
 
-        if (activeContract.estado === 'pendiente_firma') {
+        if (activeContract.estado === 'desvinculado' || activeContract.estado === 'finiquitado') {
+          computedContractStatus = 'desvinculado';
+          diffDays = null;
+        } else if (activeContract.estado === 'pendiente_firma') {
           computedContractStatus = 'pendiente_firma';
         } else if (activeContract.estado === 'borrador') {
           computedContractStatus = 'borrador';
         } else if (activeContract.estado === 'renovado') {
           computedContractStatus = 'renovado';
-        } else if (activeContract.estado === 'vencido' || activeContract.estado === 'finiquitado') {
+        } else if (activeContract.estado === 'vencido') {
           computedContractStatus = 'termino_cumplido';
         } else if (activeContract.fechaTermino) {
           const termObj = new Date(activeContract.fechaTermino + 'T00:00:00');

@@ -16,7 +16,7 @@ import EmployeeModal from '../components/EmployeeModal';
 import { Contrato, EstadoContrato, EstadoDocumental } from '../types/phase1';
 import { Employee, EstadoOperativoColaborador } from '../types';
 import { normalizeText, matchesEmployeeSearch, formatDateDDMMYYYY } from '../lib/textUtils';
-import { resolveEmployeeOperationalStatus } from '../lib/phase3/contratosService';
+import { resolveEmployeeOperationalStatus, sortContractsByPriority } from '../lib/phase3/contratosService';
 
 interface EnrichedDirectoryWorker {
   id: string;
@@ -34,8 +34,10 @@ interface EnrichedDirectoryWorker {
   historyCount: number;
   contractType: string;
   contractDates: string;
-  computedContractStatus: 'vigente' | 'por_vencer' | 'termino_cumplido' | 'pendiente_firma' | 'sin_contrato' | 'renovado' | 'borrador';
+  computedContractStatus: 'vigente' | 'por_vencer' | 'termino_cumplido' | 'pendiente_firma' | 'sin_contrato' | 'renovado' | 'borrador' | 'desvinculado';
   diffDays: number | null;
+  desvinculacionNota?: string;
+  fechaDesvinculacion?: string;
   docStatus: string;
   docUrl?: string;
   dropboxUrl?: string;
@@ -163,27 +165,19 @@ const HRContractsDashboard: React.FC = () => {
       const userContracts = contractsByWorker.get(emp.id) || [];
       const validContracts = userContracts.filter(c => c.estado !== 'anulado');
 
-      // Ordenar contratos: Vigente primero > fecha término desc > fecha inicio desc > creado desc
-      const sortedContracts = [...validContracts].sort((a, b) => {
-        const aIsVig = a.estado === 'vigente' && (!a.fechaTermino || a.fechaTermino >= today) ? 1 : 0;
-        const bIsVig = b.estado === 'vigente' && (!b.fechaTermino || b.fechaTermino >= today) ? 1 : 0;
-        if (aIsVig !== bIsVig) return bIsVig - aIsVig;
-        const aTerm = a.fechaTermino || '9999-99-99';
-        const bTerm = b.fechaTermino || '9999-99-99';
-        if (aTerm !== bTerm) return bTerm.localeCompare(aTerm);
-        const aIni = a.fechaInicio || '';
-        const bIni = b.fechaInicio || '';
-        if (aIni !== bIni) return bIni.localeCompare(aIni);
-        return (b.creadoEn || '').localeCompare(a.creadoEn || '');
-      });
+      // Ordenar contratos según prioridad centralizada:
+      // Principal vigente (Indefinido / Obra y Faena > Plazo Fijo) > Part-Time vigente > históricos > renovados
+      const sortedContracts = sortContractsByPriority(validContracts, today);
 
       const activeContract = sortedContracts[0] || null;
       const historyCount = validContracts.length;
 
-      let computedContractStatus: 'vigente' | 'por_vencer' | 'termino_cumplido' | 'pendiente_firma' | 'sin_contrato' | 'renovado' | 'borrador' = 'sin_contrato';
+      let computedContractStatus: 'vigente' | 'por_vencer' | 'termino_cumplido' | 'pendiente_firma' | 'sin_contrato' | 'renovado' | 'borrador' | 'desvinculado' = 'sin_contrato';
       let contractType = 'Sin Registro';
       let contractDates = 'Sin contrato';
       let diffDays: number | null = null;
+      let desvinculacionNota: string | undefined = undefined;
+      let fechaDesvinculacion: string | undefined = undefined;
       let docStatus = 'no_adjunto';
       let docUrl: string | undefined = undefined;
       let isLegacy = false;
@@ -199,13 +193,18 @@ const HRContractsDashboard: React.FC = () => {
           : (activeContract.estadoDocumental || (linkedDoc ? 'pendiente_firma' : 'no_adjunto'));
         docUrl = linkedDoc?.signedUrl || activeContract.googleDriveUrl || linkedDoc?.originalUrl;
 
-        if (activeContract.estado === 'pendiente_firma') {
+        if (activeContract.estado === 'desvinculado' || activeContract.estado === 'finiquitado') {
+          computedContractStatus = 'desvinculado';
+          diffDays = null;
+          desvinculacionNota = (activeContract.notaDesvinculacion || emp.notaDesvinculacion || '').trim() || undefined;
+          fechaDesvinculacion = activeContract.fechaDesvinculacion || emp.fechaDesvinculacion || activeContract.fechaTermino || undefined;
+        } else if (activeContract.estado === 'pendiente_firma') {
           computedContractStatus = 'pendiente_firma';
         } else if (activeContract.estado === 'borrador') {
           computedContractStatus = 'borrador';
         } else if (activeContract.estado === 'renovado') {
           computedContractStatus = 'renovado';
-        } else if (activeContract.estado === 'vencido' || activeContract.estado === 'finiquitado') {
+        } else if (activeContract.estado === 'vencido') {
           computedContractStatus = 'termino_cumplido';
         } else if (activeContract.fechaTermino) {
           const termObj = new Date(activeContract.fechaTermino + 'T00:00:00');
@@ -220,6 +219,14 @@ const HRContractsDashboard: React.FC = () => {
         } else {
           computedContractStatus = activeContract.estado === 'vigente' ? 'vigente' : 'termino_cumplido';
         }
+      } else if (operationalStatus === 'inactivo' && (emp.notaDesvinculacion || emp.fechaDesvinculacion)) {
+        computedContractStatus = 'desvinculado';
+        contractType = emp.tipoContrato || 'Desvinculado';
+        fechaDesvinculacion = emp.fechaDesvinculacion || undefined;
+        desvinculacionNota = (emp.notaDesvinculacion || '').trim() || undefined;
+        contractDates = fechaDesvinculacion
+          ? `Desvinculado el ${formatDateDDMMYYYY(fechaDesvinculacion)}`
+          : 'Sin vínculo vigente';
       } else if (emp.fechaInicioContrato && operationalStatus !== 'inactivo') {
         // Datos contractuales heredados / legacy en la ficha de empleado
         isLegacy = true;
@@ -277,6 +284,8 @@ const HRContractsDashboard: React.FC = () => {
         contractDates,
         computedContractStatus,
         diffDays,
+        desvinculacionNota,
+        fechaDesvinculacion,
         docStatus,
         docUrl,
         dropboxUrl: emp.dropboxUrl,
@@ -812,6 +821,7 @@ const HRContractsDashboard: React.FC = () => {
                   <option value="por_vencer">Alertas: Próx. a Vencer (≤ 30d) y Críticos (≤ 15d)</option>
                   <option value="renovacion_critica">Alerta Renovación Crítica (Vencido ≤ 15d)</option>
                   <option value="termino_cumplido">Caducado / Término Cumplido (Todos)</option>
+                  <option value="desvinculado">Desvinculado / Finiquitado</option>
                   <option value="pendiente_firma">Pendiente de Firma</option>
                   <option value="sin_contrato">Sin Contrato Registrado</option>
                 </select>
@@ -902,6 +912,7 @@ const HRContractsDashboard: React.FC = () => {
                       const isTerminoCumplido = w.computedContractStatus === 'termino_cumplido';
                       const isPendienteFirma = w.computedContractStatus === 'pendiente_firma';
                       const isSinContrato = w.computedContractStatus === 'sin_contrato';
+                      const isDesvinculado = w.computedContractStatus === 'desvinculado';
 
                       return (
                         <tr key={w.id} className="hover:bg-slate-50/70 transition">
@@ -969,6 +980,7 @@ const HRContractsDashboard: React.FC = () => {
                             <div className="space-y-0.5">
                               <p className="font-semibold text-slate-800">{w.contractType}</p>
                               <span className={`inline-block px-2 py-0.5 rounded text-[9px] font-bold uppercase border ${
+                                isDesvinculado ? 'bg-slate-100 text-slate-600 border-slate-300' :
                                 isVigente ? 'bg-emerald-50 text-emerald-700 border-emerald-200' :
                                 isPorVencer ? 'bg-amber-50 text-amber-700 border-amber-300 animate-pulse' :
                                 (isTerminoCumplido && w.diffDays !== null && w.diffDays >= -15) ? 'bg-rose-100 text-rose-800 border-rose-400 animate-pulse' :
@@ -977,7 +989,9 @@ const HRContractsDashboard: React.FC = () => {
                                 isSinContrato ? 'bg-slate-100 text-slate-500 border-slate-200' :
                                 'bg-slate-50 text-slate-600 border-slate-200'
                               }`}>
-                                {isTerminoCumplido && w.diffDays !== null && w.diffDays >= -15
+                                {isDesvinculado
+                                  ? 'Desvinculado'
+                                  : isTerminoCumplido && w.diffDays !== null && w.diffDays >= -15
                                   ? 'Renovación Crítica'
                                   : isTerminoCumplido
                                   ? 'Caducado'
@@ -991,20 +1005,38 @@ const HRContractsDashboard: React.FC = () => {
                           {/* Vigencia Contractual */}
                           <td className="p-3.5">
                             <div className="space-y-0.5">
-                              <span className="font-medium text-slate-800">
+                              <span className={`font-medium ${isDesvinculado ? 'text-slate-500' : 'text-slate-800'}`}>
                                 {w.contractDates}
                               </span>
-                              {w.diffDays !== null && (
-                                <p className={`text-[10px] font-bold ${
-                                  w.diffDays < 0 ? 'text-rose-600' :
-                                  w.diffDays <= 30 ? 'text-amber-600' : 'text-slate-400'
-                                }`}>
-                                  {w.diffDays < 0 
-                                    ? w.diffDays >= -15
-                                      ? `Vencido hace ${Math.abs(w.diffDays)} días · Renovación Crítica`
-                                      : `Expiró hace ${Math.abs(w.diffDays)} días`
-                                    : `${w.diffDays} días restantes`}
-                                </p>
+                              {isDesvinculado ? (
+                                <>
+                                  {w.fechaDesvinculacion && (
+                                    <p className="text-[10px] font-semibold text-slate-400">
+                                      Desvinculado: {formatDateDDMMYYYY(w.fechaDesvinculacion)}
+                                    </p>
+                                  )}
+                                  {w.desvinculacionNota && (
+                                    <p
+                                      className="text-[11px] text-slate-600 bg-slate-100/90 border border-slate-200 rounded-lg px-2 py-1 mt-1 max-w-[240px] leading-snug line-clamp-2"
+                                      title={w.desvinculacionNota}
+                                    >
+                                      <span className="font-bold text-slate-700">Nota:</span> {w.desvinculacionNota}
+                                    </p>
+                                  )}
+                                </>
+                              ) : (
+                                w.diffDays !== null && (
+                                  <p className={`text-[10px] font-bold ${
+                                    w.diffDays < 0 ? 'text-rose-600' :
+                                    w.diffDays <= 30 ? 'text-amber-600' : 'text-slate-400'
+                                  }`}>
+                                    {w.diffDays < 0 
+                                      ? w.diffDays >= -15
+                                        ? `Vencido hace ${Math.abs(w.diffDays)} días · Renovación Crítica`
+                                        : `Expiró hace ${Math.abs(w.diffDays)} días`
+                                      : `${w.diffDays} días restantes`}
+                                  </p>
+                                )
                               )}
                             </div>
                           </td>

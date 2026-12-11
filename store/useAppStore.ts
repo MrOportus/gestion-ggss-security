@@ -40,6 +40,11 @@ import {
   deleteField
 } from 'firebase/firestore';
 import { normalizeRut } from '../lib/rutUtils';
+import {
+  hasActivePrimaryContract,
+  isPartTimeContractType,
+  shouldSupersedeContract
+} from '../lib/phase3/contratosService';
 
 interface AppState {
   currentUser: User | null;
@@ -1390,11 +1395,13 @@ export const useAppStore = create<AppState>()(
 
       createContrato: async (contratoData: Omit<Contrato, 'id'>) => {
         // Prevención de duplicados exactos en memoria para evitar reintentos / dobles clicks
+        const incomingIsPartTime = isPartTimeContractType(contratoData.tipo);
         const existingDuplicate = get().contratos.find(c => 
           c.colaboradorId === contratoData.colaboradorId &&
           c.tipo === contratoData.tipo &&
           c.fechaInicio === contratoData.fechaInicio &&
           (c.fechaTermino || null) === (contratoData.fechaTermino || null) &&
+          (!incomingIsPartTime || String(c.sucursalId || '0') === String(contratoData.sucursalId || '0')) &&
           c.estado !== 'anulado'
         );
         if (existingDuplicate) {
@@ -1407,7 +1414,7 @@ export const useAppStore = create<AppState>()(
 
         const prevActiveList = get().contratos.filter(c =>
           c.colaboradorId === contratoData.colaboradorId &&
-          (c.estado === 'vigente' || c.estado === 'pendiente_firma')
+          shouldSupersedeContract(c, contratoData)
         );
         const maxPrevRenovacion = prevActiveList.reduce((max, c) => Math.max(max, c.numeroRenovacion || 1), 0);
 
@@ -1441,8 +1448,12 @@ export const useAppStore = create<AppState>()(
             ));
           }
           
-          // Sincronizar con Colaboradores solo si es un contrato vigente o pendiente de firma
-          if (contrato.estado === 'vigente' || contrato.estado === 'pendiente_firma') {
+          // Sincronizar con Colaboradores solo si es vigente/pendiente Y no es un Part-Time paralelo a un contrato principal activo
+          const skipEmpSyncForPartTime =
+            incomingIsPartTime &&
+            hasActivePrimaryContract(get().contratos, contrato.colaboradorId, undefined, id);
+
+          if ((contrato.estado === 'vigente' || contrato.estado === 'pendiente_firma') && !skipEmpSyncForPartTime) {
             try {
               const empRef = doc(db, 'Colaboradores', contrato.colaboradorId);
               const hasValidSite = contrato.sucursalId && String(contrato.sucursalId) !== '0';
@@ -1504,7 +1515,12 @@ export const useAppStore = create<AppState>()(
           }));
 
           const updatedContract = get().contratos.find(c => c.id === id);
-          if (updatedContract && (updatedContract.estado === 'vigente' || updatedContract.estado === 'pendiente_firma')) {
+          const skipEmpSyncForPartTime =
+            !!updatedContract &&
+            isPartTimeContractType(updatedContract.tipo) &&
+            hasActivePrimaryContract(get().contratos, updatedContract.colaboradorId, undefined, id);
+
+          if (updatedContract && (updatedContract.estado === 'vigente' || updatedContract.estado === 'pendiente_firma') && !skipEmpSyncForPartTime) {
             try {
               const empRef = doc(db, 'Colaboradores', updatedContract.colaboradorId);
               const hasValidSite = updatedContract.sucursalId && String(updatedContract.sucursalId) !== '0';
@@ -1572,7 +1588,12 @@ export const useAppStore = create<AppState>()(
             modificadoEn: now
           });
 
-          // 3. Sincronizar colaborador con las nuevas fechas activas
+          // 3. Sincronizar colaborador con las nuevas fechas activas (respetando prioridad si es Part-Time paralelo a principal)
+          const skipEmpSyncForPartTime =
+            isPartTimeContractType(nuevoContrato.tipo) &&
+            hasActivePrimaryContract(get().contratos, nuevoContrato.colaboradorId, undefined, newId);
+
+          if (!skipEmpSyncForPartTime) {
           try {
             const empRef = doc(db, 'Colaboradores', nuevoContrato.colaboradorId);
             const hasValidSite = nuevoContrato.sucursalId && String(nuevoContrato.sucursalId) !== '0';
@@ -1601,6 +1622,7 @@ export const useAppStore = create<AppState>()(
             }));
           } catch (syncErr) {
             console.warn('[renewContrato] Advertencia sincronizando Colaboradores:', syncErr);
+          }
           }
 
           // 4. Actualizar estado local

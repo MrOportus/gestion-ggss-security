@@ -99,6 +99,36 @@ describe('documentDownloadService', () => {
     });
   });
 
+  it('prioriza la sucursal del contrato principal (Indefinido / Obra y Faena / Plazo Fijo) sobre un Part-Time paralelo', () => {
+    const sites = [
+      { id: 100, name: 'Sucursal Principal' },
+      { id: 200, name: 'Instalación Emergencia' },
+    ];
+    const employees = [{ id: 'emp_dual', currentSiteId: 0 }];
+    const contratos = [
+      {
+        colaboradorId: 'emp_dual',
+        sucursalId: '200',
+        tipo: 'Part-Time',
+        estado: 'vigente' as const,
+        fechaInicio: '2026-12-01',
+        fechaTermino: '2026-12-31',
+      },
+      {
+        colaboradorId: 'emp_dual',
+        sucursalId: '100',
+        tipo: 'Obra y Faena',
+        estado: 'vigente' as const,
+        fechaInicio: '2026-01-01',
+      },
+    ];
+
+    expect(resolveDocumentSite({ assignedTo: 'emp_dual' }, employees, sites, contratos)).toEqual({
+      siteId: '100',
+      siteName: 'Sucursal Principal',
+    });
+  });
+
   it('arma nombres limpios de archivo ZIP por sucursal, tipo y período', () => {
     expect(buildZipArchiveFileName(['Consorcio FSL SpA', 'Liquidación de Sueldo', '2026-12'])).toBe(
       'Consorcio FSL SpA - Liquidación de Sueldo - 2026-12.zip',

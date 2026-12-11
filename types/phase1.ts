@@ -32,7 +32,7 @@ export interface ContractShadowDiagnostic {
   schemaVersion: number;
 }
 
-export type EstadoContrato = 'borrador' | 'pendiente_firma' | 'vigente' | 'vencido' | 'renovado' | 'finiquitado' | 'finalizado' | 'anulado';
+export type EstadoContrato = 'borrador' | 'pendiente_firma' | 'vigente' | 'vencido' | 'renovado' | 'finiquitado' | 'finalizado' | 'anulado' | 'desvinculado';
 
 export type EstadoDocumental = 
   | 'firmado_digital'
@@ -82,6 +82,8 @@ export interface Contrato {
   origenRegistro?: OrigenRegistroContrato;
   estadoConciliacion?: EstadoConciliacionContrato;
   observacionesConciliacion?: string;
+  notaDesvinculacion?: string;
+  fechaDesvinculacion?: string; // YYYY-MM-DD
 
   // Trazabilidad de renovaciones
   contratoAnteriorId?: string | null;

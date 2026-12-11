@@ -31,6 +31,7 @@ import {
 import type { SharedSignatureConfig } from './SharedSignatureBatchModal';
 import { ContractPdfSignaturePositioner } from './contratos/ContractPdfSignaturePositioner';
 import { useAppStore } from '../store/useAppStore';
+import { isPartTimeContractType, shouldSupersedeContract } from '../lib/phase3/contratosService';
 import { db } from '../lib/firebase';
 import { doc, updateDoc } from 'firebase/firestore';
 
@@ -871,23 +872,34 @@ export const ContractEmissionModalV2: React.FC<ContractEmissionModalV2Props> = (
             await updateContrato(firestoreContratoId, baseContratoPayload);
           } else {
             const allContratos = contratos.length > 0 ? contratos : storeContratos;
+            const incomingIsPartTime = isPartTimeContractType(baseContratoPayload.tipo);
             const sameDatesContract = allContratos.find(c =>
               c.colaboradorId === selectedWorker.id &&
               c.fechaInicio === fechaInicio &&
               (c.fechaTermino || null) === (fechaTermino || null) &&
-              c.estado !== 'anulado'
+              c.estado !== 'anulado' &&
+              isPartTimeContractType(c.tipo) === incomingIsPartTime &&
+              (!incomingIsPartTime || String(c.sucursalId || '0') === String(baseContratoPayload.sucursalId || '0'))
             );
 
             if (sameDatesContract) {
               await updateContrato(sameDatesContract.id, baseContratoPayload);
               firestoreContratoId = sameDatesContract.id;
             } else {
+              const incomingMeta = {
+                tipo: baseContratoPayload.tipo,
+                sucursalId: baseContratoPayload.sucursalId
+              };
               const prevActiveContract =
-                contratoAnterior ||
+                (contratoAnterior &&
+                contratoAnterior.colaboradorId === selectedWorker.id &&
+                shouldSupersedeContract(contratoAnterior, incomingMeta)
+                  ? contratoAnterior
+                  : null) ||
                 allContratos
                   .filter(c =>
                     c.colaboradorId === selectedWorker.id &&
-                    (c.estado === 'vigente' || c.estado === 'pendiente_firma')
+                    shouldSupersedeContract(c, incomingMeta)
                   )
                   .sort((a, b) => (b.fechaTermino || '9999-99-99').localeCompare(a.fechaTermino || '9999-99-99'))[0] ||
                 null;

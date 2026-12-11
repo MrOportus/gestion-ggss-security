@@ -11,13 +11,20 @@ import {
   Link2,
   CalendarClock,
   Search,
-  User
+  User,
+  UserX,
+  StickyNote
 } from 'lucide-react';
 import { useAppStore } from '../store/useAppStore';
 import { Contrato, EstadoContrato, EstadoDocumental, OrigenRegistroContrato } from '../types/phase1';
 import { Employee } from '../types';
 import { deleteField } from 'firebase/firestore';
 import { formatDateDDMMYYYY, normalizeText } from '../lib/textUtils';
+import {
+  isPartTimeContractType,
+  shouldSupersedeContract,
+  sortContractsByPriority
+} from '../lib/phase3/contratosService';
 
 interface Props {
   isOpen: boolean;
@@ -66,6 +73,7 @@ export const ContractManagementModal: React.FC<Props> = ({
     updateContrato,
     renewContrato,
     linkDocumentToContract,
+    updateEmployee,
     showNotification,
     currentUser
   } = useAppStore();
@@ -74,6 +82,7 @@ export const ContractManagementModal: React.FC<Props> = ({
   const [error, setError] = useState<string | null>(null);
   const [workerSearch, setWorkerSearch] = useState('');
   const [siteSearch, setSiteSearch] = useState('');
+  const [regularizationAction, setRegularizationAction] = useState<'vigente' | 'desvinculado'>('vigente');
 
   const isRegularizationMode = mode === 'create' || mode === 'renew';
 
@@ -106,14 +115,23 @@ export const ContractManagementModal: React.FC<Props> = ({
     origenRegistro: 'manual_aspro' as OrigenRegistroContrato,
     observacionesDocumento: '',
     observacionesConciliacion: '',
+    notaDesvinculacion: '',
+    fechaDesvinculacion: new Date().toISOString().split('T')[0],
     fechaFirmaReal: '',
     permiteMultisucursal: false
   });
 
   // Inicialización de valores según modo
   useEffect(() => {
+    const todayStr = new Date().toISOString().split('T')[0];
+
     if (mode === 'edit' && contratoToEdit) {
       setSelectedEmpId(contratoToEdit.colaboradorId);
+      setRegularizationAction(
+        contratoToEdit.estado === 'desvinculado' || contratoToEdit.estado === 'finiquitado'
+          ? 'desvinculado'
+          : 'vigente'
+      );
       setFormData({
         sucursalId: contratoToEdit.sucursalId || '0',
         tipo: contratoToEdit.tipo || 'Plazo Fijo',
@@ -129,6 +147,8 @@ export const ContractManagementModal: React.FC<Props> = ({
         origenRegistro: contratoToEdit.origenRegistro || 'manual_aspro',
         observacionesDocumento: contratoToEdit.observacionesDocumento || '',
         observacionesConciliacion: contratoToEdit.observacionesConciliacion || '',
+        notaDesvinculacion: contratoToEdit.notaDesvinculacion || '',
+        fechaDesvinculacion: contratoToEdit.fechaDesvinculacion || contratoToEdit.fechaTermino || todayStr,
         fechaFirmaReal: contratoToEdit.fechaFirmaReal || '',
         permiteMultisucursal: !!contratoToEdit.permiteMultisucursal
       });
@@ -146,7 +166,7 @@ export const ContractManagementModal: React.FC<Props> = ({
       const resolvedStart =
         contratoAnterior?.fechaInicio ||
         preselectedEmployee?.fechaInicioContrato?.split('T')[0] ||
-        new Date().toISOString().split('T')[0];
+        todayStr;
 
       const resolvedEnd =
         contratoAnterior?.fechaTermino ||
@@ -157,6 +177,16 @@ export const ContractManagementModal: React.FC<Props> = ({
         contratoAnterior?.tipo || preselectedEmployee?.tipoContrato
       );
 
+      const isAlreadyDesvinculado =
+        mode !== 'renew' &&
+        (contratoAnterior?.estado === 'desvinculado' ||
+          contratoAnterior?.estado === 'finiquitado' ||
+          (!contratoAnterior &&
+            preselectedEmployee?.estadoOperativo === 'inactivo' &&
+            Boolean(preselectedEmployee?.notaDesvinculacion)));
+
+      setRegularizationAction(isAlreadyDesvinculado ? 'desvinculado' : 'vigente');
+
       setFormData({
         sucursalId: resolvedSite,
         tipo: resolvedTipo,
@@ -164,22 +194,30 @@ export const ContractManagementModal: React.FC<Props> = ({
         fechaTermino: isOpenEndedContractType(resolvedTipo) ? '' : resolvedEnd,
         cargo: DEFAULT_CARGO,
         jornada: contratoAnterior?.jornada || '45 horas semanales',
-        estado: 'vigente',
+        estado: isAlreadyDesvinculado ? 'desvinculado' : 'vigente',
         estadoDocumental: 'no_adjunto',
         documentoId: '',
         googleDriveUrl: '',
         origenRegistro: 'manual_aspro',
         observacionesDocumento: '',
         observacionesConciliacion: '',
+        notaDesvinculacion:
+          contratoAnterior?.notaDesvinculacion || preselectedEmployee?.notaDesvinculacion || '',
+        fechaDesvinculacion:
+          contratoAnterior?.fechaDesvinculacion ||
+          preselectedEmployee?.fechaDesvinculacion ||
+          resolvedEnd ||
+          todayStr,
         fechaFirmaReal: '',
         permiteMultisucursal: !!contratoAnterior?.permiteMultisucursal
       });
     } else {
       setSelectedEmpId('');
+      setRegularizationAction('vigente');
       setFormData({
         sucursalId: '0',
         tipo: 'Plazo Fijo',
-        fechaInicio: new Date().toISOString().split('T')[0],
+        fechaInicio: todayStr,
         fechaTermino: '',
         cargo: DEFAULT_CARGO,
         jornada: '45 horas semanales',
@@ -190,6 +228,8 @@ export const ContractManagementModal: React.FC<Props> = ({
         origenRegistro: 'manual_aspro',
         observacionesDocumento: '',
         observacionesConciliacion: '',
+        notaDesvinculacion: '',
+        fechaDesvinculacion: todayStr,
         fechaFirmaReal: '',
         permiteMultisucursal: false
       });
@@ -202,12 +242,20 @@ export const ContractManagementModal: React.FC<Props> = ({
     const emp = employees.find(e => e.id === empId);
     if (!emp) return;
 
-    const existingContracts = (contratos || []).filter(
-      c => c.colaboradorId === empId && c.estado !== 'anulado'
+    const todayStr = new Date().toISOString().split('T')[0];
+    const existingContracts = sortContractsByPriority(
+      (contratos || []).filter(c => c.colaboradorId === empId && c.estado !== 'anulado'),
+      todayStr
     );
     const latestContract = existingContracts[0] || null;
 
     const resolvedTipo = normalizeContractType(latestContract?.tipo || emp.tipoContrato || formData.tipo);
+    const resolvedEnd =
+      latestContract?.fechaTermino || emp.fechaTerminoContrato?.split('T')[0] || '';
+    const isAlreadyDesv =
+      latestContract?.estado === 'desvinculado' || latestContract?.estado === 'finiquitado';
+
+    setRegularizationAction(isAlreadyDesv ? 'desvinculado' : 'vigente');
 
     setFormData(prev => ({
       ...prev,
@@ -224,12 +272,45 @@ export const ContractManagementModal: React.FC<Props> = ({
         prev.fechaInicio,
       fechaTermino: isOpenEndedContractType(resolvedTipo)
         ? ''
-        : latestContract?.fechaTermino ||
-          emp.fechaTerminoContrato?.split('T')[0] ||
-          prev.fechaTermino,
-      cargo: DEFAULT_CARGO
+        : resolvedEnd || prev.fechaTermino,
+      cargo: DEFAULT_CARGO,
+      notaDesvinculacion: latestContract?.notaDesvinculacion || emp.notaDesvinculacion || '',
+      fechaDesvinculacion:
+        latestContract?.fechaDesvinculacion ||
+        emp.fechaDesvinculacion ||
+        resolvedEnd ||
+        todayStr
     }));
   };
+
+  // Contrato de referencia del trabajador seleccionado (para mostrar resumen al desvincular)
+  const targetReferenceContract = useMemo(() => {
+    if (contratoAnterior && contratoAnterior.colaboradorId === selectedEmpId) {
+      return contratoAnterior;
+    }
+    if (!selectedEmpId) return null;
+    const empContracts = sortContractsByPriority(
+      (contratos || []).filter(c => c.colaboradorId === selectedEmpId && c.estado !== 'anulado')
+    );
+    return empContracts[0] || null;
+  }, [contratoAnterior, contratos, selectedEmpId]);
+
+  // Contrato principal activo (Indefinido / Obra y Faena / Plazo Fijo) para informar coexistencia cuando se registra un Part-Time
+  const activePrimaryContract = useMemo(() => {
+    if (!selectedEmpId) return null;
+    const todayStr = new Date().toISOString().split('T')[0];
+    const candidates = sortContractsByPriority(
+      (contratos || []).filter(
+        c =>
+          c.colaboradorId === selectedEmpId &&
+          !isPartTimeContractType(c.tipo) &&
+          ((c.estado === 'vigente' && (!c.fechaTermino || c.fechaTermino >= todayStr)) ||
+            c.estado === 'pendiente_firma')
+      ),
+      todayStr
+    );
+    return candidates[0] || null;
+  }, [contratos, selectedEmpId]);
 
   // Filtrado de trabajadores para el selector rápido
   const filteredEmployees = useMemo(() => {
@@ -309,20 +390,24 @@ export const ContractManagementModal: React.FC<Props> = ({
       return;
     }
 
-    if (!formData.fechaInicio) {
-      setError('La fecha de inicio del contrato es obligatoria.');
-      return;
-    }
+    const isDesvinculacionSubmit = isRegularizationMode && regularizationAction === 'desvinculado';
 
-    const sinFechaTermino = isOpenEndedContractType(formData.tipo);
-    if (!sinFechaTermino && !formData.fechaTermino) {
-      setError('Debes indicar la fecha de término del contrato para visualizar su vencimiento en el dashboard.');
-      return;
-    }
+    if (!isDesvinculacionSubmit) {
+      if (!formData.fechaInicio) {
+        setError('La fecha de inicio del contrato es obligatoria.');
+        return;
+      }
 
-    if (formData.fechaTermino && formData.fechaInicio > formData.fechaTermino) {
-      setError('La fecha de inicio no puede ser posterior a la fecha de término.');
-      return;
+      const sinFechaTermino = isOpenEndedContractType(formData.tipo);
+      if (!sinFechaTermino && !formData.fechaTermino) {
+        setError('Debes indicar la fecha de término del contrato para visualizar su vencimiento en el dashboard.');
+        return;
+      }
+
+      if (formData.fechaTermino && formData.fechaInicio > formData.fechaTermino) {
+        setError('La fecha de inicio no puede ser posterior a la fecha de término.');
+        return;
+      }
     }
 
     setLoading(true);
@@ -330,6 +415,97 @@ export const ContractManagementModal: React.FC<Props> = ({
     try {
       const actorId = currentUser?.uid || 'admin_user';
       const cargoFinal = formData.cargo?.trim() || DEFAULT_CARGO;
+
+      if (isDesvinculacionSubmit) {
+        const notaLimpia = formData.notaDesvinculacion.trim();
+        const fechaDesv =
+          formData.fechaDesvinculacion ||
+          formData.fechaTermino ||
+          new Date().toISOString().split('T')[0];
+
+        const empContracts = (contratos || []).filter(
+          c => c.colaboradorId === selectedEmpId && c.estado !== 'anulado'
+        );
+
+        const contractsToClose = new Map<string, Contrato>();
+        empContracts.forEach(c => {
+          if (c.estado === 'vigente' || c.estado === 'pendiente_firma') {
+            contractsToClose.set(c.id, c);
+          }
+        });
+
+        if (
+          contratoAnterior &&
+          contratoAnterior.colaboradorId === selectedEmpId &&
+          contratoAnterior.estado !== 'anulado' &&
+          contratoAnterior.estado !== 'renovado'
+        ) {
+          contractsToClose.set(contratoAnterior.id, contratoAnterior);
+        } else if (contractsToClose.size === 0 && empContracts.length > 0) {
+          const latest = empContracts.find(c => c.estado !== 'renovado') || empContracts[0];
+          if (latest) contractsToClose.set(latest.id, latest);
+        }
+
+        let targetContractId = '';
+        if (contractsToClose.size > 0) {
+          for (const c of contractsToClose.values()) {
+            await updateContrato(c.id, {
+              estado: 'desvinculado' as EstadoContrato,
+              notaDesvinculacion: notaLimpia,
+              fechaDesvinculacion: fechaDesv
+            });
+            if (!targetContractId) targetContractId = c.id;
+          }
+        } else {
+          const fallbackStart =
+            selectedEmployee?.fechaInicioContrato?.split('T')[0] ||
+            formData.fechaInicio ||
+            fechaDesv;
+          targetContractId = await createContrato({
+            colaboradorId: selectedEmpId,
+            sucursalId:
+              formData.sucursalId && formData.sucursalId !== '0'
+                ? formData.sucursalId
+                : selectedEmployee?.currentSiteId
+                ? String(selectedEmployee.currentSiteId)
+                : '0',
+            tipo: formData.tipo || selectedEmployee?.tipoContrato || 'Plazo Fijo',
+            fechaInicio: fallbackStart <= fechaDesv ? fallbackStart : fechaDesv,
+            fechaTermino: fechaDesv,
+            cargo: cargoFinal || selectedEmployee?.cargo || DEFAULT_CARGO,
+            jornada: '45 horas semanales',
+            estado: 'desvinculado' as EstadoContrato,
+            estadoDocumental: 'no_adjunto' as EstadoDocumental,
+            origenRegistro: 'manual_aspro' as OrigenRegistroContrato,
+            permiteMultisucursal: false,
+            notaDesvinculacion: notaLimpia,
+            fechaDesvinculacion: fechaDesv,
+            creadoEn: new Date().toISOString(),
+            creadoPor: actorId
+          });
+        }
+
+        if (selectedEmployee) {
+          try {
+            await updateEmployee(selectedEmpId, {
+              estadoOperativo: 'inactivo',
+              isActive: false,
+              notaDesvinculacion: notaLimpia,
+              fechaDesvinculacion: fechaDesv
+            });
+          } catch (syncErr) {
+            console.warn(
+              '[ContractManagementModal] Advertencia sincronizando estado inactivo en Colaboradores:',
+              syncErr
+            );
+          }
+        }
+
+        showNotification('Colaborador marcado como desvinculado (sin alertas contractuales)', 'success');
+        if (onSuccess) onSuccess(targetContractId);
+        onClose();
+        return;
+      }
 
       if (mode === 'edit' && contratoToEdit) {
         const editPayload: any = {
@@ -383,7 +559,33 @@ export const ContractManagementModal: React.FC<Props> = ({
           editPayload.fechaFirmaReal = deleteField();
         }
 
+        if (
+          formData.estado === 'desvinculado' ||
+          formData.estado === 'finiquitado' ||
+          formData.notaDesvinculacion.trim()
+        ) {
+          editPayload.notaDesvinculacion = formData.notaDesvinculacion.trim();
+          editPayload.fechaDesvinculacion =
+            formData.fechaDesvinculacion ||
+            formData.fechaTermino ||
+            new Date().toISOString().split('T')[0];
+        }
+
         await updateContrato(contratoToEdit.id, editPayload);
+
+        if ((formData.estado === 'desvinculado' || formData.estado === 'finiquitado') && selectedEmployee) {
+          try {
+            await updateEmployee(selectedEmployee.id, {
+              estadoOperativo: 'inactivo',
+              isActive: false,
+              notaDesvinculacion: formData.notaDesvinculacion.trim(),
+              fechaDesvinculacion: editPayload.fechaDesvinculacion
+            });
+          } catch (syncErr) {
+            console.warn('[ContractManagementModal] Advertencia sincronizando Colaboradores:', syncErr);
+          }
+        }
+
         showNotification('Contrato actualizado exitosamente', 'success');
         if (onSuccess) onSuccess(contratoToEdit.id);
       } else if (mode === 'link_doc' && contratoToEdit) {
@@ -397,12 +599,15 @@ export const ContractManagementModal: React.FC<Props> = ({
         if (onSuccess) onSuccess(contratoToEdit.id);
       } else {
         // MODO REGULARIZAR (rápido, sin exigir documento digital)
+        const incomingIsPartTime = isPartTimeContractType(formData.tipo);
         const matchingSameDates = (contratos || []).find(
           c =>
             c.colaboradorId === selectedEmpId &&
             c.fechaInicio === formData.fechaInicio &&
             (c.fechaTermino || '') === (formData.fechaTermino || '') &&
-            c.estado !== 'anulado'
+            c.estado !== 'anulado' &&
+            isPartTimeContractType(c.tipo) === incomingIsPartTime &&
+            (!incomingIsPartTime || String(c.sucursalId || '0') === String(formData.sucursalId || '0'))
         );
 
         if (matchingSameDates) {
@@ -411,7 +616,9 @@ export const ContractManagementModal: React.FC<Props> = ({
             tipo: formData.tipo,
             fechaInicio: formData.fechaInicio,
             cargo: cargoFinal,
-            estado: 'vigente' as EstadoContrato
+            estado: 'vigente' as EstadoContrato,
+            notaDesvinculacion: '',
+            fechaDesvinculacion: ''
           };
           if (formData.fechaTermino) {
             updateExistingPayload.fechaTermino = formData.fechaTermino;
@@ -422,11 +629,17 @@ export const ContractManagementModal: React.FC<Props> = ({
           showNotification('Contrato regularizado exitosamente', 'success');
           if (onSuccess) onSuccess(matchingSameDates.id);
         } else {
-          // Buscar si el colaborador tenía un contrato vigente anterior para transicionarlo a 'renovado'
+          // Buscar si existe un contrato activo que deba transicionarse a 'renovado'
+          // (Un Part-Time NUNCA reemplaza un Indefinido, Obra y Faena ni Plazo Fijo vigente)
+          const incomingMeta = { tipo: formData.tipo, sucursalId: formData.sucursalId || '0' };
           const prevVigente =
-            (contratoAnterior && contratoAnterior.estado === 'vigente' ? contratoAnterior : null) ||
+            (contratoAnterior &&
+            contratoAnterior.colaboradorId === selectedEmpId &&
+            shouldSupersedeContract(contratoAnterior, incomingMeta)
+              ? contratoAnterior
+              : null) ||
             (contratos || []).find(
-              c => c.colaboradorId === selectedEmpId && c.estado === 'vigente'
+              c => c.colaboradorId === selectedEmpId && shouldSupersedeContract(c, incomingMeta)
             ) ||
             null;
 
@@ -580,6 +793,156 @@ export const ContractManagementModal: React.FC<Props> = ({
               )
             )}
 
+            {/* Selector de acción en modo Regularizar: Contrato Vigente vs Desvinculado */}
+            {isRegularizationMode && (
+              <div className="space-y-1.5">
+                <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider">
+                  Situación a Regularizar
+                </label>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setRegularizationAction('vigente');
+                      setError(null);
+                    }}
+                    className={`p-3 rounded-2xl border-2 text-left transition flex items-start gap-2.5 ${
+                      regularizationAction === 'vigente'
+                        ? 'border-blue-500 bg-blue-50/70 shadow-sm'
+                        : 'border-slate-200 bg-white hover:border-slate-300'
+                    }`}
+                  >
+                    <div
+                      className={`p-1.5 rounded-xl shrink-0 ${
+                        regularizationAction === 'vigente'
+                          ? 'bg-blue-600 text-white'
+                          : 'bg-slate-100 text-slate-500'
+                      }`}
+                    >
+                      <CalendarClock size={15} />
+                    </div>
+                    <div className="min-w-0">
+                      <p
+                        className={`text-xs font-black uppercase tracking-wide ${
+                          regularizationAction === 'vigente' ? 'text-blue-900' : 'text-slate-700'
+                        }`}
+                      >
+                        Contrato Vigente
+                      </p>
+                      <p className="text-[11px] text-slate-500 leading-tight mt-0.5">
+                        Regularizar fechas vigentes y sucursal
+                      </p>
+                    </div>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setRegularizationAction('desvinculado');
+                      setError(null);
+                    }}
+                    className={`p-3 rounded-2xl border-2 text-left transition flex items-start gap-2.5 ${
+                      regularizationAction === 'desvinculado'
+                        ? 'border-slate-700 bg-slate-100/90 shadow-sm'
+                        : 'border-slate-200 bg-white hover:border-slate-300'
+                    }`}
+                  >
+                    <div
+                      className={`p-1.5 rounded-xl shrink-0 ${
+                        regularizationAction === 'desvinculado'
+                          ? 'bg-slate-800 text-white'
+                          : 'bg-slate-100 text-slate-500'
+                      }`}
+                    >
+                      <UserX size={15} />
+                    </div>
+                    <div className="min-w-0">
+                      <p
+                        className={`text-xs font-black uppercase tracking-wide ${
+                          regularizationAction === 'desvinculado' ? 'text-slate-900' : 'text-slate-700'
+                        }`}
+                      >
+                        Desvinculado
+                      </p>
+                      <p className="text-[11px] text-slate-500 leading-tight mt-0.5">
+                        No trabaja actualmente · Sin alertas
+                      </p>
+                    </div>
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {/* Panel específico cuando se elige Desvinculado */}
+            {isRegularizationMode && regularizationAction === 'desvinculado' ? (
+              <div className="space-y-4 pt-1">
+                <div className="p-3.5 rounded-2xl bg-slate-50 border border-slate-200 text-xs text-slate-600 leading-relaxed flex items-start gap-2.5">
+                  <UserX size={16} className="text-slate-600 shrink-0 mt-0.5" />
+                  <div>
+                    <p className="font-bold text-slate-800">
+                      Cierre contractual sin alertas de renovación
+                    </p>
+                    <p className="text-[11px] text-slate-500 mt-0.5">
+                      El trabajador quedará marcado como <strong>Desvinculado</strong> (estado operativo{' '}
+                      <strong>Inactivo</strong>) y dejará de aparecer como alerta de vencimiento o renovación crítica.
+                    </p>
+                  </div>
+                </div>
+
+                {targetReferenceContract && (
+                  <div className="px-3.5 py-2.5 rounded-xl bg-white border border-slate-200 flex items-center justify-between gap-3 text-[11px]">
+                    <div className="text-slate-600">
+                      <span className="font-bold text-slate-800">Contrato a cerrar: </span>
+                      <span>{targetReferenceContract.tipo}</span>
+                      <span>
+                        {' '}
+                        · {formatDateDDMMYYYY(targetReferenceContract.fechaInicio)} al{' '}
+                        {targetReferenceContract.fechaTermino
+                          ? formatDateDDMMYYYY(targetReferenceContract.fechaTermino)
+                          : 'Sin fecha de término'}
+                      </span>
+                    </div>
+                    <span className="px-2 py-0.5 rounded bg-slate-100 text-slate-600 font-bold uppercase text-[10px] shrink-0">
+                      {targetReferenceContract.estado.replace('_', ' ')}
+                    </span>
+                  </div>
+                )}
+
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-1 flex items-center gap-1">
+                    <Calendar size={13} className="text-slate-500" />
+                    Fecha de Término / Desvinculación (Opcional)
+                  </label>
+                  <input
+                    type="date"
+                    name="fechaDesvinculacion"
+                    value={formData.fechaDesvinculacion}
+                    onChange={handleChange}
+                    className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-xs font-semibold text-slate-800 focus:border-slate-500 focus:bg-white focus:outline-none"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-1 flex items-center gap-1">
+                    <StickyNote size={13} className="text-slate-500" />
+                    Nota / Motivo de Desvinculación
+                  </label>
+                  <textarea
+                    name="notaDesvinculacion"
+                    value={formData.notaDesvinculacion}
+                    onChange={handleChange}
+                    rows={3}
+                    placeholder="Ej: Término de plazo fijo sin renovación, renuncia voluntaria, finiquito firmado..."
+                    className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-xs font-medium text-slate-800 focus:border-slate-500 focus:bg-white focus:outline-none resize-none"
+                    autoFocus
+                  />
+                  <p className="text-[10px] text-slate-400 mt-1">
+                    Esta nota quedará visible en el Panel RRHH y en el historial contractual del trabajador.
+                  </p>
+                </div>
+              </div>
+            ) : (
+              <>
             {/* Sucursal / Instalación con buscador rápido */}
             <div className="space-y-1.5">
               <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider flex items-center gap-1">
@@ -707,6 +1070,27 @@ export const ContractManagementModal: React.FC<Props> = ({
               </div>
             </div>
 
+            {isRegularizationMode &&
+              isPartTimeContractType(formData.tipo) &&
+              activePrimaryContract && (
+                <div className="p-3 rounded-xl bg-blue-50/70 border border-blue-200 text-[11px] text-blue-900 leading-relaxed">
+                  <p className="font-bold">
+                    Contrato Part-Time en paralelo (se conserva contrato principal)
+                  </p>
+                  <p className="text-blue-800 mt-0.5">
+                    El trabajador mantiene vigente su contrato principal{' '}
+                    <strong>{activePrimaryContract.tipo}</strong>
+                    {(() => {
+                      const mainSite = sites.find(
+                        s => String(s.id) === String(activePrimaryContract.sucursalId)
+                      );
+                      return mainSite ? ` en ${mainSite.name}` : '';
+                    })()}
+                    . Su sucursal principal, liquidaciones y documentación no serán modificadas.
+                  </p>
+                </div>
+              )}
+
             {/* Campos adicionales solo cuando se edita un contrato desde la ficha detallada */}
             {(mode === 'edit' || mode === 'link_doc') && (
               <div className="pt-3 border-t border-slate-200 space-y-4">
@@ -740,10 +1124,45 @@ export const ContractManagementModal: React.FC<Props> = ({
                       <option value="pendiente_firma">Pendiente de Firma</option>
                       <option value="borrador">Borrador / Datos Incompletos</option>
                       <option value="vencido">Vencido (Histórico)</option>
-                      <option value="finiquitado">Finiquitado</option>
+                      <option value="finiquitado">Finiquitado (Sin alertas)</option>
+                      <option value="desvinculado">Desvinculado (Sin alertas)</option>
                     </select>
                   </div>
                 </div>
+
+                {(formData.estado === 'desvinculado' ||
+                  formData.estado === 'finiquitado' ||
+                  Boolean(formData.notaDesvinculacion)) && (
+                  <div className="space-y-3 pt-2 border-t border-slate-200">
+                    <div>
+                      <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-1 flex items-center gap-1">
+                        <Calendar size={13} className="text-slate-500" />
+                        Fecha de Término / Desvinculación
+                      </label>
+                      <input
+                        type="date"
+                        name="fechaDesvinculacion"
+                        value={formData.fechaDesvinculacion}
+                        onChange={handleChange}
+                        className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2 text-xs font-medium focus:border-blue-500 focus:bg-white focus:outline-none"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-1 flex items-center gap-1">
+                        <StickyNote size={13} className="text-slate-500" />
+                        Nota / Motivo de Desvinculación
+                      </label>
+                      <textarea
+                        name="notaDesvinculacion"
+                        value={formData.notaDesvinculacion}
+                        onChange={handleChange}
+                        rows={2}
+                        placeholder="Ej: Renuncia voluntaria, término de contrato sin renovación..."
+                        className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2 text-xs font-medium focus:border-blue-500 focus:bg-white focus:outline-none resize-none"
+                      />
+                    </div>
+                  </div>
+                )}
 
                 <div className="pt-2 border-t border-slate-200">
                   <h4 className="text-xs font-bold text-slate-800 uppercase tracking-wider mb-2 flex items-center gap-1.5">
@@ -793,6 +1212,8 @@ export const ContractManagementModal: React.FC<Props> = ({
                 </div>
               </div>
             )}
+              </>
+            )}
           </form>
         </div>
 
@@ -810,12 +1231,21 @@ export const ContractManagementModal: React.FC<Props> = ({
             form="contract-form"
             type="submit"
             disabled={loading}
-            className="px-6 py-2.5 bg-blue-600 hover:bg-blue-700 active:scale-95 text-white rounded-xl text-xs font-black uppercase tracking-wider flex items-center gap-2 shadow-md shadow-blue-200 transition disabled:opacity-50"
+            className={`px-6 py-2.5 active:scale-95 text-white rounded-xl text-xs font-black uppercase tracking-wider flex items-center gap-2 shadow-md transition disabled:opacity-50 ${
+              isRegularizationMode && regularizationAction === 'desvinculado'
+                ? 'bg-slate-800 hover:bg-slate-900 shadow-slate-200'
+                : 'bg-blue-600 hover:bg-blue-700 shadow-blue-200'
+            }`}
           >
             {loading ? (
               <>
                 <div className="w-3.5 h-3.5 border-2 border-white/30 border-t-white rounded-full animate-spin" />
                 Guardando...
+              </>
+            ) : isRegularizationMode && regularizationAction === 'desvinculado' ? (
+              <>
+                <UserX size={16} />
+                Marcar como Desvinculado
               </>
             ) : (
               <>

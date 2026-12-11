@@ -62,6 +62,8 @@ export interface Employee {
   isActive: boolean;
   currentSiteId?: number;
   estadoOperativo?: EstadoOperativoColaborador; // 'en_servicio' | 'reserva' | 'inactivo' | 'por_revisar'
+  notaDesvinculacion?: string; // Nota o motivo de desvinculación registrada desde RRHH
+  fechaDesvinculacion?: string; // YYYY-MM-DD fecha de término / desvinculación
   dropboxUrl?: string; // Enlace a carpeta o documento en Dropbox u otro repositorio externo
 
   // Tallas y Equipo (EPP)

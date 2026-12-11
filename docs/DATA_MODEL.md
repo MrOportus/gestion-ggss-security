@@ -25,6 +25,9 @@ Este documento define la estructura de datos persistente en **Cloud Firestore**,
   - `fechaInicioContrato` *(string, ISO)*: Fecha de inicio de la relación laboral vigente.
   - `fechaTerminoContrato` *(string, ISO)*: Fecha de término (obligatoria en Plazo Fijo).
   - `isActive` *(boolean)*: Estado operativo del trabajador.
+  - `estadoOperativo` *(string, opcional)*: `'en_servicio' | 'reserva' | 'inactivo' | 'por_revisar'`.
+  - `notaDesvinculacion` *(string, opcional)*: Motivo o nota registrada al marcar al colaborador como desvinculado desde Panel RRHH.
+  - `fechaDesvinculacion` *(string, YYYY-MM-DD, opcional)*: Fecha de término / desvinculación laboral.
   - `fcmToken` *(string, opcional)*: Token para notificaciones push en Android/iOS o Web.
   - `assignedSites` *(string[] | number[], opcional)*: Lista de IDs de sucursales autorizadas para usuarios con rol `mandante` (o supervisores).
   - `mandanteViewMode` *(string, opcional)*: Preferencia de vista para el Portal Mandante (`'auto' | 'con_rondas' | 'sin_rondas'`). Por defecto `'auto'` deduce el modo según `rondasEnabled` de las sucursales asignadas.
@@ -45,7 +48,10 @@ Este documento define la estructura de datos persistente en **Cloud Firestore**,
   - `documentoId` *(string, opcional)*: Referencia a `documents/{docId}` si se emitió con firma digital.
   - `urlPdf` *(string)*: URL pública en Firebase Storage del PDF generado.
   - `sha256` *(string)*: Hash criptográfico SHA-256 del archivo PDF oficial.
-  - `estado` *(string)*: `'vigente' | 'renovado' | 'caducado'`.
+  - `estado` *(string)*: `'borrador' | 'pendiente_firma' | 'vigente' | 'vencido' | 'renovado' | 'finiquitado' | 'finalizado' | 'anulado' | 'desvinculado'`.
+  - `notaDesvinculacion` *(string, opcional)*: Nota/motivo registrado al regularizar el contrato como `desvinculado` (silencia alertas de vencimiento/renovación crítica).
+  - `fechaDesvinculacion` *(string, YYYY-MM-DD, opcional)*: Fecha de término/desvinculación registrada.
+  - **Prioridad contractual (RRHH y Documentos):** Los contratos principales vigentes (`Indefinido`, `Obra y Faena`, `Plazo Fijo`) tienen prioridad sobre `Part-Time`. Crear/emitir un `Part-Time` para un colaborador con contrato principal vigente coexiste en paralelo sin marcar el contrato principal como `renovado` y sin sobrescribir `Colaboradores.currentSiteId` ni sus datos contractuales principales.
   - `estadoDocumental` *(string)*: `'pendiente_firma' | 'firmado_digital' | 'firmado_fisico'`.
   - `fechaEmision` *(Timestamp)*: Momento exacto de la emisión serverless.
 

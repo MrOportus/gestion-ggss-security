@@ -14,7 +14,7 @@ import GeneratePasswordButton from './GeneratePasswordButton';
 import { ContractManagementModal } from './ContractManagementModal';
 import { ContractEmissionModalV2 } from './ContractEmissionModalV2';
 import { Contrato } from '../types/phase1';
-import { resolveEmployeeOperationalStatus, evaluateContractBadge, formatDateDDMMYYYY } from '../lib/phase3/contratosService';
+import { resolveEmployeeOperationalStatus, evaluateContractBadge, formatDateDDMMYYYY, sortContractsByPriority } from '../lib/phase3/contratosService';
 
 interface EmployeeModalProps {
   employee: Employee;
@@ -311,23 +311,13 @@ const EmployeeModal: React.FC<EmployeeModalProps> = ({ employee, onClose }) => {
     contratoToEdit: null
   });
 
-  // Contratos estructurados del trabajador por ID exacto (ordenados con vigente primero y fecha más reciente)
+  // Contratos estructurados del trabajador ordenados por prioridad (Principal vigente > Part-Time vigente > históricos)
   const workerContracts = useMemo(() => {
     const today = new Date().toISOString().split('T')[0];
-    return (contratos || [])
-      .filter(c => c.colaboradorId === employee.id && c.estado !== 'anulado')
-      .sort((a, b) => {
-        const aIsVig = a.estado === 'vigente' && (!a.fechaTermino || a.fechaTermino >= today) ? 1 : 0;
-        const bIsVig = b.estado === 'vigente' && (!b.fechaTermino || b.fechaTermino >= today) ? 1 : 0;
-        if (aIsVig !== bIsVig) return bIsVig - aIsVig;
-        const aTerm = a.fechaTermino || '9999-99-99';
-        const bTerm = b.fechaTermino || '9999-99-99';
-        if (aTerm !== bTerm) return bTerm.localeCompare(aTerm);
-        const aIni = a.fechaInicio || '';
-        const bIni = b.fechaInicio || '';
-        if (aIni !== bIni) return bIni.localeCompare(aIni);
-        return (b.creadoEn || '').localeCompare(a.creadoEn || '');
-      });
+    return sortContractsByPriority(
+      (contratos || []).filter(c => c.colaboradorId === employee.id && c.estado !== 'anulado'),
+      today
+    );
   }, [contratos, employee.id]);
 
   // Estado operativo calculado / asignado
@@ -371,6 +361,16 @@ const EmployeeModal: React.FC<EmployeeModalProps> = ({ employee, onClose }) => {
         label: 'Sin Contrato Activo',
         badgeColor: 'bg-red-100 text-red-800 border-red-300',
         activeContract: null,
+        isLegacyOnly: false
+      };
+    }
+
+    if (active.estado === 'desvinculado' || active.estado === 'finiquitado') {
+      return {
+        status: 'desvinculado',
+        label: active.estado === 'finiquitado' ? 'Finiquitado' : 'Desvinculado',
+        badgeColor: 'bg-slate-100 text-slate-700 border-slate-300',
+        activeContract: active,
         isLegacyOnly: false
       };
     }
@@ -977,6 +977,18 @@ const EmployeeModal: React.FC<EmployeeModalProps> = ({ employee, onClose }) => {
                           {c.observacionesDocumento && (
                             <p className="text-[10px] text-slate-400 italic">
                               Obs: {c.observacionesDocumento}
+                            </p>
+                          )}
+
+                          {c.notaDesvinculacion && (
+                            <p className="text-[11px] text-slate-600 bg-slate-50 border border-slate-200 rounded-lg px-2.5 py-1 mt-1">
+                              <span className="font-bold text-slate-700">Nota desvinculación:</span>{' '}
+                              {c.notaDesvinculacion}
+                              {c.fechaDesvinculacion && (
+                                <span className="text-slate-400 ml-1">
+                                  ({formatDateDDMMYYYY(c.fechaDesvinculacion)})
+                                </span>
+                              )}
                             </p>
                           )}
                         </div>

@@ -40,7 +40,9 @@ export class ContractEligibilityService {
       case 'pendiente_firma': return 'pending';
       case 'borrador': return 'draft';
       case 'vencido': return 'expired';
-      case 'finiquitado': return 'terminated';
+      case 'finiquitado':
+      case 'desvinculado':
+        return 'terminated';
       case 'anulado': return 'cancelled';
       default: return 'draft';
     }
